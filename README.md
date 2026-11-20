@@ -6,21 +6,51 @@
 
 ## 安装
 
-需要 Python 3.11 或更高版本。在本目录执行：
+项目使用 uv 管理 Python 和依赖，通过 `.python-version` 固定使用 Python 3.12。
+
+### 安装 uv
+
+首次使用时，按 [uv 官方安装说明](https://docs.astral.sh/uv/getting-started/installation/) 安装到 WSL：
 
 ```bash
-pip install -e .
+curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+uv --version
 ```
 
-依赖是 `cryptography`。
+安装后可以重新打开 WSL 终端，让安装器配置的 PATH 生效；上面的 `export` 用于当前终端。已安装 uv 时可以跳过此步骤。
+
+### 部署项目环境
+
+进入项目目录并按锁文件安装：
+
+```bash
+cd /path/to/LinkeeMemAdmin
+uv sync --locked
+```
+
+如果项目位于其他位置，请相应调整 `cd` 路径。uv 会自动准备 Python 3.12 和 `.venv/` 虚拟环境，无需另外安装系统 Python 或执行 `pip install`。依赖是 `cryptography`，具体版本记录在 `uv.lock` 中。
 
 ## 启动
 
+配置好环境后，在 WSL Bash 中执行：
+
 ```bash
-py -3 scripts/run_admin.py
+cd /path/to/LinkeeMemAdmin
+uv run --locked python scripts/run_admin.py
 ```
 
-默认打开 http://127.0.0.1:8780 ，只监听本机。第一次打开时创建平台账号。这个账号只用来登录管理页面，不会写进记忆。
+将示例路径替换为实际项目路径，无需激活虚拟环境。启动后在浏览器访问 http://127.0.0.1:8780 ，按 `Ctrl+C` 停止服务。
+
+自定义端口或数据目录时，在命令前设置环境变量：
+
+```bash
+LINKEE_ADMIN_PORT=8781 LINKEE_ADMIN_DATA=/path/to/admin-data uv run --locked python scripts/run_admin.py
+```
+
+## 运行配置
+
+以下环境变量用于配置服务。默认只监听本机 `127.0.0.1:8780`。首次访问管理页面时创建平台账号，该账号只用于登录管理页面，不会写进记忆。
 
 | 环境变量 | 默认 | 作用 |
 | --- | --- | --- |
@@ -58,7 +88,9 @@ LINKEE_ADMIN_TOKEN=<至少 16 个字符>
 
 ## 数据放在哪里
 
-`data/` 不进入代码仓库。
+默认数据库和签发密钥保存在 `data/`，不进入代码仓库。自定义数据目录时，建议使用仓库外的绝对路径。
+
+应用直接读取环境变量，不会自动加载 `.env` 文件；请由部署环境传入配置。
 
 | 路径 | 内容 |
 | --- | --- |
