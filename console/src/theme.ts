@@ -30,6 +30,8 @@ export const antdTheme: ThemeConfig = {
   token: {
     colorPrimary: palette.primary, colorInfo: palette.primary, colorLink: palette.hover, colorLinkHover: palette.sky,
     colorSuccess: palette.success, colorWarning: palette.warning, colorError: palette.danger,
+    // 成功提示用清爽的浅绿底，不用组件库从深绿推算出的灰绿。
+    colorSuccessBg: "#ECFDF3", colorSuccessBorder: "#ABEFC6",
     colorText: palette.ink, colorTextSecondary: palette.muted, colorBorder: "#D5DBE6", colorBorderSecondary: palette.line,
     colorBgLayout: palette.canvas, borderRadius: 8, fontFamily: fonts.sans, fontFamilyCode: fonts.mono, fontSize: 14,
   },
