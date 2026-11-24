@@ -168,7 +168,7 @@ class Store:
             self._db.commit()
 
     def workspaces(self) -> list[dict[str, Any]]:
-        return [dict(row) for row in self._all("SELECT name, title FROM workspaces ORDER BY name")]
+        return [dict(row) for row in self._all("SELECT name, title, created_at FROM workspaces ORDER BY name")]
 
     def workspace(self, name: str) -> dict[str, Any] | None:
         row = self._one("SELECT name, title FROM workspaces WHERE name = ?", (name,))
@@ -193,7 +193,7 @@ class Store:
         return [
             dict(row)
             for row in self._all(
-                "SELECT id, person, display_name, role FROM members WHERE workspace = ? ORDER BY person",
+                "SELECT id, person, display_name, role, created_at FROM members WHERE workspace = ? ORDER BY person",
                 (workspace,),
             )
         ]
@@ -217,7 +217,8 @@ class Store:
             dict(row)
             for row in self._all(
                 """
-                SELECT clients.id, clients.name, members.person, members.role, members.display_name
+                SELECT clients.id, clients.name, clients.member_id, clients.created_at,
+                       members.person, members.role, members.display_name
                 FROM clients JOIN members ON members.id = clients.member_id
                 WHERE members.workspace = ?
                 ORDER BY members.person, clients.name
@@ -273,12 +274,28 @@ class Store:
             dict(row)
             for row in self._all(
                 """
-                SELECT jti, person, role, client_name, exp, revoked_at
+                SELECT jti, client_id, workspace, person, role, client_name, exp, created_at, revoked_at
                 FROM issued WHERE workspace = ? ORDER BY created_at DESC
                 """,
                 (workspace,),
             )
         ]
+
+    def issued_all(self) -> list[dict[str, Any]]:
+        return [
+            dict(row)
+            for row in self._all(
+                """
+                SELECT jti, client_id, workspace, person, role, client_name, exp, created_at, revoked_at
+                FROM issued ORDER BY created_at DESC
+                """
+            )
+        ]
+
+    def drop_reveal(self, jti: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM reveals WHERE jti = ?", (jti,))
+            self._db.commit()
 
     def issued_one(self, jti: str) -> dict[str, Any] | None:
         row = self._one("SELECT * FROM issued WHERE jti = ?", (jti,))
@@ -309,7 +326,7 @@ class Store:
         return [
             dict(row)
             for row in self._all(
-                "SELECT reader, subject FROM grants WHERE workspace = ? ORDER BY reader, subject",
+                "SELECT reader, subject, created_at FROM grants WHERE workspace = ? ORDER BY reader, subject",
                 (workspace,),
             )
         ]

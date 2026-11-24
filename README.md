@@ -20,7 +20,21 @@ pip install -e .
 py -3 scripts/run_admin.py
 ```
 
-默认打开 http://127.0.0.1:8780 ，只监听本机。第一次打开时创建平台账号。这个账号只用来登录管理页面，不会写进记忆。
+默认只监听本机。控制台在 http://127.0.0.1:8780/console/ ，第一次打开时创建平台账号。这个账号只用来登录管理页面，不会写进记忆。http://127.0.0.1:8780/ 仍保留一套不需要构建的简版页面。
+
+## 控制台
+
+控制台在 `console/` 目录，用 React 19、antd 5、TanStack Query 和 Vite 编写，设计规范和技术栈沿用 leenexus-console。它调用管理平台的 `/api` JSON 接口，用登录得到的会话令牌做 `Authorization: Bearer` 鉴权。构建产物 `console/dist/` 由管理平台在 `/console/` 下提供，不进入代码仓库。
+
+需要 Node.js 20 或更高版本。第一次使用前构建：
+
+```bash
+cd console
+npm install
+npm run build
+```
+
+开发时先启动管理平台，再在 `console/` 执行 `npm run dev`，打开 http://127.0.0.1:8781 。Vite 会把 `/api` 转给 8780；管理平台在别的地址时，用 `LINKEE_ADMIN_URL` 指定。`npm test` 运行前端测试，`npm run typecheck` 做类型检查。
 
 | 环境变量 | 默认 | 作用 |
 | --- | --- | --- |
