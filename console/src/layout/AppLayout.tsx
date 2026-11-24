@@ -79,7 +79,6 @@ export function AppLayout({ session, children }: { session: Session; children: R
         <Dropdown trigger={["click"]} placement="bottomRight" menu={{ items: [
           { key: "who", disabled: true, label: <div className="account-card"><strong>{session.user.username}</strong><span>平台管理员</span></div> },
           { type: "divider" },
-          { key: "classic", label: <a href="/">打开简版页面</a> },
           { key: "logout", icon: <LogOut size={14} />, label: "退出登录", onClick: () => void signOut() },
         ] }}>
           <button type="button" className="avatar-button" aria-label={`账户：${session.user.username}`}>
