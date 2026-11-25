@@ -25,3 +25,7 @@ htmlcov/
 
 # Runtime database and signing keys
 /data/
+
+# Console dependencies and build output
+console/node_modules/
+console/dist/

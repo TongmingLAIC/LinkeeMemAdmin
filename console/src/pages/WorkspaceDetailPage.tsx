@@ -1,0 +1,239 @@
+import { useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Alert, App, Button, Empty, Form, Input, Modal, Popconfirm, Result, Select, Space, Table, Tabs, Tag, Tooltip, Typography } from "antd";
+import { ArrowRight, KeyRound, Plus, RefreshCw } from "lucide-react";
+import { useNavigate, useParams } from "react-router-dom";
+import { ApiError, send } from "../api/client";
+import type { Client, Experience, IssuedToken, Member, Role, WorkspaceDetail } from "../api/types";
+import { errorText, formatTime, LoadError, Mono, Page, PageHeader, relativeTime, RoleTag, roleOptions, StatRow, TokenStateTag, tokenState, untilTime, useAdmin, useSession } from "../components/common";
+import { IssueTokenModal } from "../components/TokenModals";
+import { MemoryTab } from "./MemoryTab";
+
+type TabKey = "memory" | "members" | "clients" | "tokens" | "grants" | "experiences";
+
+export function WorkspaceDetailPage() {
+  const name = useParams().name!;
+  const navigate = useNavigate();
+  const base = `/api/workspaces/${encodeURIComponent(name)}`;
+  const detail = useAdmin<WorkspaceDetail>("workspace", base, { retry: false });
+  const [tab, setTab] = useState<TabKey>("memory");
+  const [issuing, setIssuing] = useState<Client>();
+  const data = detail.data;
+
+  if (detail.error instanceof ApiError && detail.error.status === 404) {
+    return <Page><div className="panel"><Result status="404" title="团队不存在" subTitle={`没有标识为 ${name} 的团队。`}
+      extra={<Button type="primary" onClick={() => navigate("/workspaces")}>返回团队列表</Button>} /></div></Page>;
+  }
+  const now = Date.now() / 1000;
+  const live = (data?.tokens ?? []).filter(token => !token.revoked_at && token.exp > now);
+
+  return <Page>
+    <PageHeader title={<span className="workspace-title">{data?.title ?? name}<span className="mono">{name}</span></span>}
+      description="成员默认能看团队记忆和自己的个人记忆。为成员登记接入端（如 cursor、codex）后，再给接入端签发令牌。" />
+    <LoadError error={detail.error} onRetry={() => void detail.refetch()} />
+    <StatRow loading={!data} stats={[
+      { label: "成员", value: data?.members.length ?? 0, gradient: true },
+      { label: "接入端", value: data?.clients.length ?? 0 },
+      { label: "有效令牌", value: live.length, hint: `共签发 ${data?.tokens.length ?? 0} 个` },
+      { label: "跨人授权", value: data?.grants.length ?? 0, hint: "额外可看他人的个人记忆" },
+    ]} />
+    <div className="panel">
+      <Tabs className="panel-tabs" activeKey={tab} onChange={key => setTab(key as TabKey)} items={[
+        { key: "memory", label: "记忆", children: data?.members.length
+          ? <MemoryTab base={base} members={data.members} active={tab === "memory"} />
+          : <Empty style={{ padding: 32 }} description={<span>先添加成员，再演练团队共享和个人记忆。<a onClick={() => setTab("members")}>去添加成员</a></span>} /> },
+        { key: "members", label: `成员 ${data ? data.members.length : ""}`, children: <MembersTab base={base} data={data} loading={detail.isLoading} /> },
+        { key: "clients", label: `接入端 ${data ? data.clients.length : ""}`, children: <ClientsTab base={base} data={data} loading={detail.isLoading} onIssue={setIssuing} /> },
+        { key: "tokens", label: `令牌 ${data ? data.tokens.length : ""}`, children: <TokensTab base={base} data={data} loading={detail.isLoading} onGoClients={() => setTab("clients")} /> },
+        { key: "grants", label: `跨人阅读 ${data ? data.grants.length : ""}`, children: <GrantsTab base={base} data={data} loading={detail.isLoading} /> },
+        { key: "experiences", label: "待评测经验", children: <ExperiencesTab base={base} active={tab === "experiences"} /> },
+      ]} />
+    </div>
+    <IssueTokenModal workspace={name} client={issuing} onClose={() => setIssuing(undefined)} />
+  </Page>;
+}
+
+interface TabProps { base: string; data?: WorkspaceDetail; loading: boolean }
+
+function useWrite<T>(fn: (value: T) => Promise<unknown>, success: string, after?: () => void) {
+  const { message } = App.useApp();
+  const client = useQueryClient(), account = useSession()?.user.username;
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: () => { message.success(success); after?.(); void client.invalidateQueries({ queryKey: [account] }); },
+    onError: cause => message.error(errorText(cause, "操作失败")),
+  });
+}
+
+/* ---- 成员 ---- */
+
+interface MemberValues { person: string; display_name?: string; role: Role }
+interface ClientValues { member_id: number; name: string }
+
+function MembersTab({ base, data, loading }: TabProps) {
+  const [adding, setAdding] = useState(false), [clientFor, setClientFor] = useState<Member>();
+  const [form] = Form.useForm<MemberValues>();
+  const add = useWrite((values: MemberValues) => send("POST", `${base}/members`, values), "成员已添加", () => { setAdding(false); form.resetFields(); });
+  const clientsOf = (member: Member) => (data?.clients ?? []).filter(item => item.member_id === member.id);
+
+  return <>
+    <div className="panel-toolbar"><Typography.Text type="secondary">人员标识写进令牌的 sub，记忆服务按它区分个人记忆。</Typography.Text><span className="spacer" />
+      <Button type="primary" icon={<Plus size={14} />} onClick={() => setAdding(true)}>添加成员</Button></div>
+    <Table<Member> rowKey="id" loading={loading} dataSource={data?.members ?? []} pagination={false}
+      locale={{ emptyText: <Empty description="还没有成员" /> }}
+      columns={[
+        { title: "成员", key: "who", render: (_, row) => <div className="cell-title"><strong>{row.display_name}</strong><span className="mono">{row.person}</span></div> },
+        { title: "角色", dataIndex: "role", width: 150, render: (role: Role) => <RoleTag role={role} /> },
+        { title: "接入端", key: "clients", render: (_, row) => { const list = clientsOf(row);
+          return list.length ? <Space size={4} wrap>{list.map(item => <Tag key={item.id} bordered={false}><Mono>{item.name}</Mono></Tag>)}</Space> : <Typography.Text type="secondary">未登记</Typography.Text>; } },
+        { title: "加入", dataIndex: "created_at", width: 110, render: (value: number) => <span title={formatTime(value)}>{relativeTime(value)}</span> },
+        { title: "", key: "actions", width: 110, render: (_, row) => <Button type="link" size="small" onClick={() => setClientFor(row)}>登记接入端</Button> },
+      ]} />
+
+    <Modal title="添加成员" open={adding} onCancel={() => setAdding(false)} okText="添加" cancelText="取消" confirmLoading={add.isPending} onOk={() => form.submit()} destroyOnHidden>
+      <Form form={form} layout="vertical" requiredMark={false} initialValues={{ role: "member" }} onFinish={values => add.mutate(values)}>
+        <Form.Item name="person" label="人员标识" extra="同一团队内唯一，比如工号或拼音" rules={[{ required: true, whitespace: true, message: "请输入人员标识" }, { max: 80 }]}>
+          <Input placeholder="zhangsan" autoFocus /></Form.Item>
+        <Form.Item name="display_name" label="显示名"><Input placeholder="张三" maxLength={80} /></Form.Item>
+        <Form.Item name="role" label="角色">
+          <Select optionLabelProp="label" options={roleOptions.map(item => ({ value: item.value, label: item.label,
+            title: item.hint }))} optionRender={option => <div className="role-option"><span>{option.label}</span>
+              <small>{roleOptions.find(item => item.value === option.value)?.hint}</small></div>} />
+        </Form.Item>
+      </Form>
+    </Modal>
+    <AddClientModal base={base} members={data?.members ?? []} member={clientFor} onClose={() => setClientFor(undefined)} />
+  </>;
+}
+
+function AddClientModal({ base, members, member, onClose, open }: { base: string; members: Member[]; member?: Member; onClose: () => void; open?: boolean }) {
+  const [form] = Form.useForm<ClientValues>();
+  const add = useWrite((values: ClientValues) => send("POST", `${base}/clients`, values), "接入端已登记", () => { form.resetFields(); onClose(); });
+  return <Modal title="登记接入端" open={open ?? !!member} onCancel={onClose} okText="登记" cancelText="取消" confirmLoading={add.isPending} onOk={() => form.submit()} destroyOnHidden>
+    <Form form={form} layout="vertical" requiredMark={false} initialValues={{ member_id: member?.id }} onFinish={values => add.mutate(values)}>
+      <Form.Item name="member_id" label="成员" rules={[{ required: true, message: "请选择成员" }]}>
+        <Select placeholder="选择成员" options={members.map(item => ({ value: item.id, label: `${item.display_name}（${item.person}）` }))} />
+      </Form.Item>
+      <Form.Item name="name" label="接入端名称" extra="写进令牌的 client，便于区分同一个人的不同智能体" rules={[{ required: true, whitespace: true, message: "请输入名称" }, { max: 80 }]}>
+        <Input placeholder="cursor" autoFocus={!!member} />
+      </Form.Item>
+    </Form>
+  </Modal>;
+}
+
+/* ---- 接入端 ---- */
+
+function ClientsTab({ base, data, loading, onIssue }: TabProps & { onIssue: (client: Client) => void }) {
+  const [adding, setAdding] = useState(false);
+  const now = Date.now() / 1000;
+  const liveCount = (client: Client) => (data?.tokens ?? []).filter(token => token.client_id === client.id && !token.revoked_at && token.exp > now).length;
+  return <>
+    <div className="panel-toolbar"><Typography.Text type="secondary">令牌按接入端签发，角色跟随所属成员。</Typography.Text><span className="spacer" />
+      <Button icon={<Plus size={14} />} disabled={!data?.members.length} onClick={() => setAdding(true)}>登记接入端</Button></div>
+    <Table<Client> rowKey="id" loading={loading} dataSource={data?.clients ?? []} pagination={false}
+      locale={{ emptyText: <Empty description={data?.members.length ? "还没有接入端" : "先添加成员，再登记接入端"} /> }}
+      columns={[
+        { title: "接入端", dataIndex: "name", render: (value: string) => <Mono>{value}</Mono> },
+        { title: "所属成员", key: "who", render: (_, row) => <div className="cell-title"><strong>{row.display_name}</strong><span className="mono">{row.person}</span></div> },
+        { title: "角色", dataIndex: "role", width: 150, render: (role: Role) => <RoleTag role={role} /> },
+        { title: "有效令牌", key: "live", width: 100, align: "right", render: (_, row) => liveCount(row) },
+        { title: "", key: "actions", width: 120, render: (_, row) => <Button type="link" size="small" icon={<KeyRound size={13} />} onClick={() => onIssue(row)}>签发令牌</Button> },
+      ]} />
+    <AddClientModal base={base} members={data?.members ?? []} open={adding} onClose={() => setAdding(false)} />
+  </>;
+}
+
+/* ---- 令牌 ---- */
+
+export function useRevoke(base: (token: IssuedToken) => string) {
+  return useWrite((token: IssuedToken) => send("POST", `${base(token)}/tokens/${encodeURIComponent(token.jti)}/revoke`), "令牌已吊销");
+}
+
+function TokensTab({ base, data, loading, onGoClients }: TabProps & { onGoClients: () => void }) {
+  const revoke = useRevoke(() => base);
+  return <>
+    <div className="panel-toolbar"><Typography.Text type="secondary">吊销会登记到记忆服务，持有这个令牌的智能体立即失去访问。</Typography.Text><span className="spacer" />
+      <Button icon={<KeyRound size={14} />} onClick={onGoClients}>去签发</Button></div>
+    <TokenTable rows={data?.tokens ?? []} loading={loading} onRevoke={token => revoke.mutate(token)} />
+  </>;
+}
+
+export function TokenTable({ rows, loading, onRevoke, showWorkspace = false }: { rows: IssuedToken[]; loading: boolean; onRevoke: (token: IssuedToken) => void; showWorkspace?: boolean }) {
+  const navigate = useNavigate();
+  return <Table<IssuedToken> rowKey="jti" loading={loading} dataSource={rows} pagination={{ pageSize: 20, hideOnSinglePage: true, showSizeChanger: false }}
+    locale={{ emptyText: <Empty description="还没有签发令牌" /> }}
+    columns={[
+      { title: "持有人", key: "who", render: (_, row) => <div className="cell-title"><strong>{row.person}</strong><span className="mono">{row.client_name}</span></div> },
+      ...(showWorkspace ? [{ title: "团队", dataIndex: "workspace", width: 140, render: (value: string) =>
+        <a onClick={() => navigate(`/workspaces/${encodeURIComponent(value)}`)}><Mono>{value}</Mono></a> }] : []),
+      { title: "角色", dataIndex: "role", width: 140, render: (role: Role) => <RoleTag role={role} /> },
+      { title: "状态", key: "state", width: 130, render: (_, row) => <TokenStateTag token={row} /> },
+      { title: "签发", dataIndex: "created_at", width: 110, render: (value: number) => <span title={formatTime(value)}>{relativeTime(value)}</span> },
+      { title: "到期", dataIndex: "exp", width: 130, render: (value: number, row) => row.revoked_at ? <Typography.Text type="secondary">吊销于 {relativeTime(row.revoked_at)}</Typography.Text>
+        : <Tooltip title={formatTime(value)}>{untilTime(value)}</Tooltip> },
+      { title: "编号", dataIndex: "jti", width: 110, render: (value: string) => <Tooltip title={value}><Mono>{value.slice(0, 8)}</Mono></Tooltip> },
+      { title: "", key: "actions", width: 70, render: (_, row) => ["active", "expiring"].includes(tokenState(row))
+        && <Popconfirm title="吊销后，使用这个令牌的智能体会立即失去访问" okText="吊销" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => onRevoke(row)}>
+          <Button type="link" danger size="small">吊销</Button></Popconfirm> },
+    ]} />;
+}
+
+/* ---- 跨人阅读 ---- */
+
+interface GrantValues { reader: string; subject: string }
+
+function GrantsTab({ base, data, loading }: TabProps) {
+  const [form] = Form.useForm<GrantValues>();
+  const grant = useWrite((values: GrantValues) => send("POST", `${base}/grants`, values), "已授权", () => form.resetFields());
+  const remove = useWrite((values: GrantValues) => send("DELETE", `${base}/grants`, values), "已取消授权");
+  const names = new Map((data?.members ?? []).map(item => [item.person, item.display_name]));
+  const options = (data?.members ?? []).map(item => ({ value: item.person, label: `${item.display_name}（${item.person}）` }));
+  const label = (person: string) => <span>{names.get(person) ?? person} <Mono>{person}</Mono></span>;
+
+  return <>
+    <Form form={form} layout="inline" className="inline-form" onFinish={values => grant.mutate(values)}>
+      <Form.Item name="reader" rules={[{ required: true, message: "选择谁可以看" }]}><Select showSearch placeholder="谁可以看" style={{ width: 200 }} options={options} /></Form.Item>
+      <ArrowRight size={16} color="#94A3B8" />
+      <Form.Item name="subject" dependencies={["reader"]} rules={[{ required: true, message: "选择看谁的" },
+        ({ getFieldValue }) => ({ validator: (_, value) => value && value === getFieldValue("reader") ? Promise.reject(new Error("成员本来就能看自己的")) : Promise.resolve() })]}>
+        <Select showSearch placeholder="看谁的个人记忆" style={{ width: 200 }} options={options} /></Form.Item>
+      <Button type="primary" htmlType="submit" loading={grant.isPending} disabled={(data?.members.length ?? 0) < 2}>授权</Button>
+    </Form>
+    <Table<{ reader: string; subject: string; created_at: number }> rowKey={row => `${row.reader}->${row.subject}`} loading={loading} dataSource={data?.grants ?? []} pagination={false}
+      locale={{ emptyText: <Empty description="没有额外授权。成员默认能看团队记忆和自己的个人记忆。" /> }}
+      columns={[
+        { title: "授权", key: "flow", render: (_, row) => <span className="grant-flow">{label(row.reader)}<ArrowRight size={14} />{label(row.subject)}</span> },
+        { title: "说明", key: "hint", render: (_, row) => <Typography.Text type="secondary">{names.get(row.reader) ?? row.reader} 可以看 {names.get(row.subject) ?? row.subject} 的个人记忆</Typography.Text> },
+        { title: "时间", dataIndex: "created_at", width: 110, render: (value: number) => <span title={formatTime(value)}>{relativeTime(value)}</span> },
+        { title: "", key: "actions", width: 70, render: (_, row) => <Popconfirm title="取消这条授权？" okText="取消授权" cancelText="保留"
+          onConfirm={() => remove.mutate({ reader: row.reader, subject: row.subject })}><Button type="link" danger size="small">取消</Button></Popconfirm> },
+      ]} />
+  </>;
+}
+
+/* ---- 待评测经验 ---- */
+
+const statusTags: Record<string, { label: string; color: string }> = {
+  pending: { label: "待评测", color: "warning" }, approved: { label: "已通过", color: "success" },
+};
+
+function ExperiencesTab({ base, active }: { base: string; active: boolean }) {
+  const experiences = useAdmin<{ items: Experience[] }>("experiences", `${base}/experiences`, { enabled: active, retry: false });
+  const approve = useWrite((id: string) => send("POST", `${base}/experiences/${encodeURIComponent(id)}/approve`), "已通过，这条经验成为团队记忆");
+  return <>
+    <div className="panel-toolbar"><Typography.Text type="secondary">经验来自记忆服务。通过后，它在记忆服务里成为团队记忆。</Typography.Text><span className="spacer" />
+      <Button icon={<RefreshCw size={14} />} loading={experiences.isFetching} onClick={() => void experiences.refetch()}>刷新</Button></div>
+    {experiences.error && <div style={{ padding: "12px 16px 0" }}><Alert type="error" showIcon message={errorText(experiences.error, "读取失败")} /></div>}
+    <Table<Experience> rowKey="id" loading={experiences.isLoading} dataSource={experiences.data?.items ?? []} pagination={{ pageSize: 20, hideOnSinglePage: true }}
+      locale={{ emptyText: <Empty description="没有待评测经验" /> }}
+      columns={[
+        { title: "经验", key: "name", render: (_, row) => <div className="cell-title"><strong>{row.name || row.id}</strong><span title={row.excerpt}>{row.excerpt}</span></div> },
+        { title: "来自", dataIndex: "person", width: 140, render: (value?: string) => value ? <Mono>{value}</Mono> : "—" },
+        { title: "状态", dataIndex: "status", width: 110, render: (value?: string) => { const tag = statusTags[value ?? ""];
+          return <Tag color={tag?.color ?? "default"} bordered={false}>{tag?.label ?? value ?? "—"}</Tag>; } },
+        { title: "", key: "actions", width: 150, render: (_, row) => row.status !== "approved"
+          && <Popconfirm title="通过后，这条经验会成为团队记忆，团队成员都能召回" okText="通过" cancelText="取消" onConfirm={() => approve.mutate(row.id)}>
+            <Button type="link" size="small">通过并放入团队记忆</Button></Popconfirm> },
+      ]} />
+  </>;
+}

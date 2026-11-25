@@ -8,10 +8,11 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from cryptography.hazmat.primitives import serialization
 
+from linkee_admin import api
 from linkee_admin.engine import EngineClient, EngineError
 from linkee_admin.store import ROLES, Store
 from linkee_admin.tokens import generate_keypair, sign_rs256
@@ -23,14 +24,71 @@ ROLE_LABELS = {
     "ingestor": "只采集",
 }
 
+CONSOLE_DIR = Path(__file__).resolve().parents[1] / "console" / "dist"
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".json": "application/json",
+    ".woff2": "font/woff2",
+}
+
 
 class AdminApp:
-    def __init__(self, store: Store, key_dir: Path) -> None:
+    def __init__(self, store: Store, key_dir: Path, console_dir: Path = CONSOLE_DIR) -> None:
         self.store = store
         self.private, self.public_path = load_keys(key_dir)
+        self.console_dir = console_dir
 
     def engine(self) -> EngineClient:
         return EngineClient(self.store.setting("engine_url", "http://127.0.0.1:8765"), self.store.setting("admin_token", ""))
+
+    def mint(self, workspace: str, person: str, role: str, ttl: int = 300) -> str:
+        """给演练用的临时令牌：几分钟有效，不登记签发记录，也不显示给任何人。"""
+        now = int(time.time())
+        return sign_rs256(
+            self.private,
+            {"sub": person, "ws": workspace, "role": role, "client": "admin-console",
+             "jti": uuid.uuid4().hex, "iat": now, "exp": now + ttl},
+        )
+
+    def issue(self, operator: str, workspace: str, client_id: int, hours: int) -> tuple[str, str, int]:
+        """签发一把令牌，返回 (jti, 令牌, 到期时间)。"""
+        client = self.store.client(client_id)
+        if not client or client["workspace"] != workspace:
+            raise ValueError("接入端不存在")
+        if hours < 1 or hours > 24 * 30:
+            raise ValueError("有效期要在 1 到 720 小时之间")
+        now = int(time.time())
+        jti = uuid.uuid4().hex
+        exp = now + hours * 3600
+        token = sign_rs256(
+            self.private,
+            {
+                "sub": client["person"],
+                "ws": workspace,
+                "role": client["role"],
+                "client": client["name"],
+                "jti": jti,
+                "iat": now,
+                "exp": exp,
+            },
+        )
+        self.store.remember_token(
+            jti=jti,
+            client_id=client["id"],
+            workspace=workspace,
+            person=client["person"],
+            role=client["role"],
+            client_name=client["name"],
+            exp=exp,
+            token=token,
+        )
+        self.store.audit(operator, "签发令牌", f"{workspace}/{client['person']}/{client['name']}")
+        return jti, token, exp
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -43,9 +101,24 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self._dispatch()
 
+    def do_PUT(self) -> None:
+        self._dispatch()
+
+    def do_DELETE(self) -> None:
+        self._dispatch()
+
     def _dispatch(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if path == "/api" or path.startswith("/api/"):
+            api.handle(self, self.command, path, parsed.query)
+            return
+        if path == "/console" or path.startswith("/console/"):
+            self._console(parsed.path)
+            return
+        if self.command not in {"GET", "POST"}:
+            self._send(405, page("不支持", "<p>不支持这个请求方法。</p>", None))
+            return
         form = self._form()
         session = self._session()
         try:
@@ -225,40 +298,11 @@ class Handler(BaseHTTPRequestHandler):
         self._redirect(f"/workspaces/{name}?notice=" + quote("已保存"))
 
     def _issue(self, session: dict[str, Any], form: dict[str, str], workspace: str) -> None:
-        client = self.server.app.store.client(int(form.get("client_id") or "0"))
-        if not client or client["workspace"] != workspace:
-            raise ValueError("接入端不存在")
         try:
             hours = int(form.get("hours") or "24")
         except ValueError as exc:
             raise ValueError("有效期要是整数") from exc
-        if hours < 1 or hours > 24 * 30:
-            raise ValueError("有效期要在 1 到 720 小时之间")
-        now = int(time.time())
-        jti = uuid.uuid4().hex
-        token = sign_rs256(
-            self.server.app.private,
-            {
-                "sub": client["person"],
-                "ws": workspace,
-                "role": client["role"],
-                "client": client["name"],
-                "jti": jti,
-                "iat": now,
-                "exp": now + hours * 3600,
-            },
-        )
-        self.server.app.store.remember_token(
-            jti=jti,
-            client_id=client["id"],
-            workspace=workspace,
-            person=client["person"],
-            role=client["role"],
-            client_name=client["name"],
-            exp=now + hours * 3600,
-            token=token,
-        )
-        self.server.app.store.audit(session["username"], "签发令牌", f"{workspace}/{client['person']}/{client['name']}")
+        jti, _token, _exp = self.server.app.issue(session["username"], workspace, int(form.get("client_id") or "0"), hours)
         self._redirect(f"/tokens/{jti}")
 
     def _workspace_get(self, session: dict[str, Any], found: dict[str, Any]) -> None:
@@ -351,6 +395,36 @@ class Handler(BaseHTTPRequestHandler):
         else:
             body = f"<p>把下面这整段放进智能体的 Authorization 头。关闭页面后不再显示。</p><textarea readonly rows=\"8\">{esc(token)}</textarea>"
         self._send(200, page("令牌", body + "<p><a href=\"/\">返回</a></p>", session))
+
+    def _console(self, raw_path: str) -> None:
+        """提供构建好的控制台。找不到的路径交给前端路由，返回 index.html。"""
+        root = self.server.app.console_dir
+        index = root / "index.html"
+        if self.command != "GET":
+            self._send(405, page("不支持", "<p>控制台只接受 GET。</p>", None))
+            return
+        if not index.is_file():
+            body = "<p>控制台还没有构建。在 <code>console/</code> 目录执行 <code>npm install</code> 和 <code>npm run build</code>。</p>"
+            self._send(404, page("控制台未构建", body, None))
+            return
+        if raw_path in {"/console", ""}:
+            self._redirect("/console/")
+            return
+        relative = unquote(raw_path.removeprefix("/console/"))
+        target = (root / relative).resolve() if relative else index
+        if not target.is_relative_to(root.resolve()) or not target.is_file():
+            target = index
+        content_type = CONTENT_TYPES.get(target.suffix.lower(), "application/octet-stream")
+        data = target.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        # 带哈希的资源可以长缓存；index.html 每次都要重新取，才能拿到新版本。
+        cache = "public, max-age=31536000, immutable" if "/assets/" in raw_path else "no-cache"
+        self.send_header("Cache-Control", cache)
+        self.end_headers()
+        self.wfile.write(data)
 
     def _session(self) -> dict[str, Any] | None:
         token = _cookies(self.headers.get("Cookie", "")).get("linkee_admin", "")
@@ -482,5 +556,5 @@ def _when(timestamp: int | None) -> str:
 def serve(app: AdminApp, host: str = "127.0.0.1", port: int = 8780) -> None:
     httpd = AdminServer((host, port), Handler)
     httpd.app = app
-    print(f"LinkeeMem 管理平台 http://{host}:{port}", flush=True)
+    print(f"LinkeeMem 管理平台 http://{host}:{port}/console/ （简版页面 http://{host}:{port}/ ）", flush=True)
     httpd.serve_forever()
