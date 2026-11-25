@@ -57,7 +57,7 @@ uv run --locked python scripts/run_admin.py
 
 ## 控制台
 
-控制台在 `console/` 目录，用 React 19、antd 5、TanStack Query 和 Vite 编写，设计规范和技术栈沿用 leenexus-console。它调用管理平台的 `/api` JSON 接口，用登录得到的会话令牌做 `Authorization: Bearer` 鉴权。构建产物 `console/dist/` 由管理平台在 `/console/` 下提供。
+控制台在 `console/` 目录，用 React 19、antd 5、TanStack Query 和 Vite 编写。它调用管理平台的 `/api` JSON 接口，用登录得到的会话令牌做 `Authorization: Bearer` 鉴权。构建产物 `console/dist/` 由管理平台在 `/console/` 下提供。
 
 开发时先启动管理平台，再在 `console/` 执行 `npm run dev`，打开 http://127.0.0.1:8781 。Vite 会把 `/api` 转给 8780；管理平台在别的地址时，用 `LINKEE_ADMIN_URL` 指定。`npm test` 运行前端测试，`npm run typecheck` 做类型检查。
 
@@ -83,6 +83,18 @@ uv run --locked python scripts/run_admin.py
 | `LINKEE_ADMIN_HOST` | `127.0.0.1` | 监听地址 |
 | `LINKEE_ADMIN_PORT` | `8780` | 监听端口 |
 | `LINKEE_ADMIN_DATA` | 本目录下的 `data/` | 数据库和密钥目录 |
+
+### 部署到服务器
+
+平台的登录和令牌签发都走 HTTP，默认只监听本机。给团队用时，保持 `LINKEE_ADMIN_HOST=127.0.0.1`，由反向代理提供 HTTPS，并只对内网或 VPN 开放，例如 Caddy：
+
+```text
+admin.example.com {
+    reverse_proxy 127.0.0.1:8780
+}
+```
+
+记忆服务的 `/admin` 只给管理平台调用，两者最好在同一台机器或同一内网里，不要把 `/admin` 挂到公网主机名上。
 
 ## 连接记忆服务
 
@@ -126,3 +138,20 @@ LINKEE_ADMIN_TOKEN=<至少 16 个字符>
 | `data/admin.sqlite` | 平台账号、团队、成员、客户端、签发记录和操作记录 |
 | `data/keys/private.pem` | 签发令牌的私钥，只留在本机 |
 | `data/keys/public.pem` | 交给记忆服务的公钥 |
+
+**备份私钥。** 已签发的令牌都由 `data/keys/private.pem` 签名。私钥丢失或被删除后，平台下次启动会生成一对新密钥：之前签发的令牌全部失效，记忆服务也要换成新的公钥并重启，再给每个接入端重新签发。备份 `data/` 时要带上 `keys/`，并且不要把私钥发给别人或提交进仓库。
+
+## 常见问题
+
+- **打开控制台提示「控制台还没有构建」**：在 `console/` 执行 `npm install` 和 `npm run build`，刷新页面即可，不用重启平台。
+- **「检测连接」失败**：先确认记忆服务在运行、地址可达；再确认这里填的管理令牌和记忆服务的 `LINKEE_ADMIN_TOKEN` 完全一致，并且记忆服务配了 `LINKEE_AUTH_PUBLIC_KEY_FILE`。改了记忆服务的配置要重启它。
+- **智能体用签发的令牌连不上**：确认记忆服务用的公钥就是这里 `data/keys/public.pem`，令牌没有过期或被吊销，接入端的团队标识和成员与签发时一致。
+- **启动时报端口被占用**：已有一个平台在运行，或端口被别的程序占用。用 `LINKEE_ADMIN_PORT` 换一个端口。
+
+## 测试
+
+```bash
+uv run --locked python -m unittest discover -s tests -v
+```
+
+后端测试用一个假的记忆服务，不需要真实的记忆服务在运行。前端测试和类型检查在 `console/` 执行 `npm test` 和 `npm run typecheck`。
