@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Alert, App, Button, Empty, Form, Input, Modal, Popconfirm, Result, Select, Space, Table, Tabs, Tag, Tooltip, Typography } from "antd";
+import { Alert, App, Button, Drawer, Empty, Form, Input, Modal, Popconfirm, Result, Select, Space, Table, Tabs, Tag, Tooltip, Typography } from "antd";
 import { ArrowRight, KeyRound, Plus, RefreshCw } from "lucide-react";
 import { useNavigate, useParams } from "react-router-dom";
 import { ApiError, send } from "../api/client";
@@ -71,9 +71,12 @@ interface MemberValues { person: string; display_name?: string; role: Role }
 interface ClientValues { member_id: number; name: string }
 
 function MembersTab({ base, data, loading }: TabProps) {
-  const [adding, setAdding] = useState(false), [clientFor, setClientFor] = useState<Member>();
+  const [adding, setAdding] = useState(false), [clientFor, setClientFor] = useState<Member>(), [editing, setEditing] = useState<Member>();
+  const [role, setRole] = useState<Role>("member");
   const [form] = Form.useForm<MemberValues>();
   const add = useWrite((values: MemberValues) => send("POST", `${base}/members`, values), "成员已添加", () => { setAdding(false); form.resetFields(); });
+  const changeRole = useWrite(() => send("PUT", `${base}/members/${editing?.id}`, { role }), "角色已更新。该成员未过期的令牌已吊销，需要重新签发。", () => setEditing(undefined));
+  const remove = useWrite((member: Member) => send("DELETE", `${base}/members/${member.id}`), "成员已移出。未过期令牌已吊销，相关授权已取消。");
   const clientsOf = (member: Member) => (data?.clients ?? []).filter(item => item.member_id === member.id);
 
   return <>
@@ -87,7 +90,13 @@ function MembersTab({ base, data, loading }: TabProps) {
         { title: "接入端", key: "clients", render: (_, row) => { const list = clientsOf(row);
           return list.length ? <Space size={4} wrap>{list.map(item => <Tag key={item.id} bordered={false}><Mono>{item.name}</Mono></Tag>)}</Space> : <Typography.Text type="secondary">未登记</Typography.Text>; } },
         { title: "加入", dataIndex: "created_at", width: 110, render: (value: number) => <span title={formatTime(value)}>{relativeTime(value)}</span> },
-        { title: "", key: "actions", width: 110, render: (_, row) => <Button type="link" size="small" onClick={() => setClientFor(row)}>登记接入端</Button> },
+        { title: "", key: "actions", width: 230, render: (_, row) => <Space size={0}>
+          <Button type="link" size="small" onClick={() => { setEditing(row); setRole(row.role); }}>改角色</Button>
+          <Button type="link" size="small" onClick={() => setClientFor(row)}>登记接入端</Button>
+          <Popconfirm title="移出后，这个成员未过期的令牌会吊销，接入端会删掉，涉及他的跨人授权会取消" okText="移出" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => remove.mutate(row)}>
+            <Button type="link" danger size="small">移出</Button>
+          </Popconfirm>
+        </Space> },
       ]} />
 
     <Modal title="添加成员" open={adding} onCancel={() => setAdding(false)} okText="添加" cancelText="取消" confirmLoading={add.isPending} onOk={() => form.submit()} destroyOnHidden>
@@ -103,6 +112,11 @@ function MembersTab({ base, data, loading }: TabProps) {
       </Form>
     </Modal>
     <AddClientModal base={base} members={data?.members ?? []} member={clientFor} onClose={() => setClientFor(undefined)} />
+    <Modal title={editing ? `修改 ${editing.display_name} 的角色` : "修改角色"} open={!!editing} onCancel={() => setEditing(undefined)}
+      okText="保存" cancelText="取消" confirmLoading={changeRole.isPending} onOk={() => changeRole.mutate(undefined)} destroyOnHidden>
+      <Select value={role} onChange={setRole} style={{ width: "100%" }} options={roleOptions.map(item => ({ value: item.value, label: item.label }))} />
+      <Typography.Paragraph type="secondary" style={{ margin: "12px 0 0" }}>角色写在令牌里。保存后，这个成员还在有效期内的令牌会全部吊销。</Typography.Paragraph>
+    </Modal>
   </>;
 }
 
@@ -125,6 +139,7 @@ function AddClientModal({ base, members, member, onClose, open }: { base: string
 
 function ClientsTab({ base, data, loading, onIssue }: TabProps & { onIssue: (client: Client) => void }) {
   const [adding, setAdding] = useState(false);
+  const remove = useWrite((client: Client) => send("DELETE", `${base}/clients/${client.id}`), "接入端已删除，未过期令牌已吊销");
   const now = Date.now() / 1000;
   const liveCount = (client: Client) => (data?.tokens ?? []).filter(token => token.client_id === client.id && !token.revoked_at && token.exp > now).length;
   return <>
@@ -137,7 +152,12 @@ function ClientsTab({ base, data, loading, onIssue }: TabProps & { onIssue: (cli
         { title: "所属成员", key: "who", render: (_, row) => <div className="cell-title"><strong>{row.display_name}</strong><span className="mono">{row.person}</span></div> },
         { title: "角色", dataIndex: "role", width: 150, render: (role: Role) => <RoleTag role={role} /> },
         { title: "有效令牌", key: "live", width: 100, align: "right", render: (_, row) => liveCount(row) },
-        { title: "", key: "actions", width: 120, render: (_, row) => <Button type="link" size="small" icon={<KeyRound size={13} />} onClick={() => onIssue(row)}>签发令牌</Button> },
+        { title: "", key: "actions", width: 180, render: (_, row) => <Space size={0}>
+          <Button type="link" size="small" icon={<KeyRound size={13} />} onClick={() => onIssue(row)}>签发令牌</Button>
+          <Popconfirm title="删除后，这个接入端未过期的令牌会吊销" okText="删除" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => remove.mutate(row)}>
+            <Button type="link" danger size="small">删除</Button>
+          </Popconfirm>
+        </Space> },
       ]} />
     <AddClientModal base={base} members={data?.members ?? []} open={adding} onClose={() => setAdding(false)} />
   </>;
@@ -214,14 +234,14 @@ function GrantsTab({ base, data, loading }: TabProps) {
 /* ---- 待评测经验 ---- */
 
 const statusTags: Record<string, { label: string; color: string }> = {
-  pending: { label: "待评测", color: "warning" }, approved: { label: "已通过", color: "success" },
+  pending: { label: "待评测", color: "warning" }, approved: { label: "已通过", color: "success" }, rejected: { label: "已驳回", color: "error" },
 };
 
 function ExperiencesTab({ base, active }: { base: string; active: boolean }) {
+  const [openId, setOpenId] = useState<string>();
   const experiences = useAdmin<{ items: Experience[] }>("experiences", `${base}/experiences`, { enabled: active, retry: false });
-  const approve = useWrite((id: string) => send("POST", `${base}/experiences/${encodeURIComponent(id)}/approve`), "已通过，这条经验成为团队记忆");
   return <>
-    <div className="panel-toolbar"><Typography.Text type="secondary">经验来自记忆服务。通过后，它在记忆服务里成为团队记忆。</Typography.Text><span className="spacer" />
+    <div className="panel-toolbar"><Typography.Text type="secondary">先打开全文。通过后成为团队记忆；驳回后归档，待评测列表里不再显示。</Typography.Text><span className="spacer" />
       <Button icon={<RefreshCw size={14} />} loading={experiences.isFetching} onClick={() => void experiences.refetch()}>刷新</Button></div>
     {experiences.error && <div style={{ padding: "12px 16px 0" }}><Alert type="error" showIcon message={errorText(experiences.error, "读取失败")} /></div>}
     <Table<Experience> rowKey="id" loading={experiences.isLoading} dataSource={experiences.data?.items ?? []} pagination={{ pageSize: 20, hideOnSinglePage: true }}
@@ -231,9 +251,60 @@ function ExperiencesTab({ base, active }: { base: string; active: boolean }) {
         { title: "来自", dataIndex: "person", width: 140, render: (value?: string) => value ? <Mono>{value}</Mono> : "—" },
         { title: "状态", dataIndex: "status", width: 110, render: (value?: string) => { const tag = statusTags[value ?? ""];
           return <Tag color={tag?.color ?? "default"} bordered={false}>{tag?.label ?? value ?? "—"}</Tag>; } },
-        { title: "", key: "actions", width: 150, render: (_, row) => row.status !== "approved"
-          && <Popconfirm title="通过后，这条经验会成为团队记忆，团队成员都能召回" okText="通过" cancelText="取消" onConfirm={() => approve.mutate(row.id)}>
-            <Button type="link" size="small">通过并放入团队记忆</Button></Popconfirm> },
+        { title: "", key: "actions", width: 100, render: (_, row) => <Button type="link" size="small" onClick={() => setOpenId(row.id)}>查看全文</Button> },
       ]} />
+    <ExperienceDrawer base={base} itemId={openId} onClose={() => setOpenId(undefined)} />
   </>;
+}
+
+function ExperienceDrawer({ base, itemId, onClose }: { base: string; itemId?: string; onClose: () => void }) {
+  const detail = useAdmin<Experience>("experience", `${base}/experiences/${encodeURIComponent(itemId ?? "")}`, { enabled: !!itemId, retry: false });
+  const [content, setContent] = useState(""), [name, setName] = useState(""), [description, setDescription] = useState("");
+  useEffect(() => {
+    if (!detail.data) return;
+    setContent(detail.data.content ?? "");
+    setName(detail.data.name ?? "");
+    setDescription(detail.data.description ?? "");
+  }, [detail.data, itemId]);
+  const pending = (detail.data?.status ?? "pending") === "pending";
+  const save = useWrite(
+    () => send("PUT", `${base}/experiences/${encodeURIComponent(itemId ?? "")}`, { content, name, description }),
+    "经验已保存",
+  );
+  const approve = useWrite(
+    () => send("POST", `${base}/experiences/${encodeURIComponent(itemId ?? "")}/approve`),
+    "已通过，这条经验成为团队记忆",
+    onClose,
+  );
+  const reject = useWrite(
+    () => send("POST", `${base}/experiences/${encodeURIComponent(itemId ?? "")}/reject`),
+    "已驳回并归档，待评测列表里不再显示",
+    onClose,
+  );
+  const item = detail.data;
+  const tag = statusTags[item?.status ?? ""];
+  return <Drawer title={item?.name || "经验全文"} open={!!itemId} onClose={onClose} width={680} destroyOnClose
+    extra={item && <Space>
+      {pending && <Button disabled={!content.trim()} loading={save.isPending} onClick={() => save.mutate(undefined)}>保存</Button>}
+      {pending && <Popconfirm title="驳回后这条经验会归档，待评测列表里不再显示" okText="驳回" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => reject.mutate(undefined)}>
+        <Button danger loading={reject.isPending}>驳回</Button>
+      </Popconfirm>}
+      {item.status !== "approved" && <Popconfirm title="通过后，这条经验会成为团队记忆，团队成员都能召回" okText="通过" cancelText="取消" onConfirm={() => approve.mutate(undefined)}>
+        <Button type="primary" loading={approve.isPending}>通过</Button>
+      </Popconfirm>}
+    </Space>}>
+    {detail.error ? <Alert type="error" showIcon message={errorText(detail.error, "读取失败")} /> : item && <>
+      <Space wrap style={{ marginBottom: 12 }}>
+        {item.person && <Mono>{item.person}</Mono>}
+        <Tag color={tag?.color ?? "default"} bordered={false}>{tag?.label ?? item.status ?? "—"}</Tag>
+      </Space>
+      {pending ? <>
+        <Input value={name} onChange={event => setName(event.target.value)} placeholder="名称" style={{ marginBottom: 8 }} maxLength={120} />
+        <Input value={description} onChange={event => setDescription(event.target.value)} placeholder="简介" style={{ marginBottom: 8 }} maxLength={300} />
+        <Input.TextArea value={content} onChange={event => setContent(event.target.value)} rows={16} className="full-text" />
+      </> : <Typography.Paragraph className="full-text" style={{ whiteSpace: "pre-wrap" }}>{item.content}</Typography.Paragraph>}
+      {!!item.scripts?.length && <Typography.Paragraph type="secondary">附带脚本 {item.scripts.length} 个</Typography.Paragraph>}
+      {!!item.references?.length && <Typography.Paragraph type="secondary">引用 {item.references.length} 条</Typography.Paragraph>}
+    </>}
+  </Drawer>;
 }

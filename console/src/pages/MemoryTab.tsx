@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Alert, App, Button, Empty, Input, Segmented, Select, Space, Tag, Typography } from "antd";
+import { Alert, App, Button, Drawer, Empty, Input, Popconfirm, Segmented, Select, Space, Tag, Typography } from "antd";
 import { Lock, RefreshCw, Search, Send, Users } from "lucide-react";
 import { send } from "../api/client";
 import type { Layer, Member, MemoryItem, RecallColumn, RecallHit } from "../api/types";
@@ -21,13 +21,19 @@ const seconds = (value: number | string | undefined) =>
 export function MemoryTab({ base, members, active }: { base: string; members: Member[]; active: boolean }) {
   const { message } = App.useApp();
   const client = useQueryClient(), account = useSession()?.user.username;
-  const memories = useAdmin<{ items: MemoryItem[] }>("memories", `${base}/memories`, { enabled: active, retry: false });
+  const [archiveState, setArchiveState] = useState<"active" | "archived">("active");
+  const [draftQuery, setDraftQuery] = useState(""), [appliedQuery, setAppliedQuery] = useState("");
+  const [openId, setOpenId] = useState<string>();
+  const [filter, setFilter] = useState<"all" | Layer>("all");
+  const listParams = new URLSearchParams({ state: archiveState });
+  if (filter !== "all") listParams.set("layer", filter);
+  if (appliedQuery) listParams.set("q", appliedQuery);
+  const memories = useAdmin<{ items: MemoryItem[] }>("memories", `${base}/memories?${listParams}`, { enabled: active, retry: false });
   const writers = members.filter(item => item.role !== "team_bot");
   const readers = members.filter(item => item.role !== "ingestor");
 
   const [actor, setActor] = useState<string>(TEAM), [content, setContent] = useState("");
   const [query, setQuery] = useState(""), [people, setPeople] = useState<string[]>();
-  const [filter, setFilter] = useState<"all" | Layer>("all");
   const chosen = people ?? readers.slice(0, 3).map(item => item.person);
 
   const save = useMutation({
@@ -82,24 +88,101 @@ export function MemoryTab({ base, members, active }: { base: string; members: Me
 
     <div className="memory-list-head">
       <h3>库里的记忆</h3>
-      <Typography.Text type="secondary">共 {all.length} 条，团队共享 {teamCount} 条，个人 {all.length - teamCount} 条</Typography.Text>
+      <Typography.Text type="secondary">当前 {all.length} 条，团队共享 {teamCount} 条，个人 {all.length - teamCount} 条。点开可以改正文、归档或恢复。</Typography.Text>
       <span className="spacer" />
+      <Input.Search size="small" value={draftQuery} placeholder="搜索正文" allowClear style={{ width: 180 }}
+        onChange={event => { setDraftQuery(event.target.value); if (!event.target.value) setAppliedQuery(""); }}
+        onSearch={value => setAppliedQuery(value.trim())} />
+      <Segmented<"active" | "archived"> size="small" value={archiveState} onChange={setArchiveState} options={[{ value: "active", label: "有效" }, { value: "archived", label: "已归档" }]} />
       <Segmented<"all" | Layer> size="small" value={filter} onChange={setFilter} options={[{ value: "all", label: "全部" }, { value: "team", label: "团队共享" }, { value: "member", label: "个人" }]} />
       <Button size="small" icon={<RefreshCw size={13} />} loading={memories.isFetching} onClick={() => void memories.refetch()}>刷新</Button>
     </div>
     {memories.error ? <Alert type="error" showIcon message={errorText(memories.error, "读取失败")} />
-      : rows.length ? <ul className="memory-list">{rows.map(item => <li key={item.id}>
+      : rows.length ? <ul className="memory-list">{rows.map(item => <li key={item.id} onClick={() => setOpenId(item.id)}>
         <LayerTag layer={item.layer} person={item.layer === "member" ? item.person : undefined} />
-        <span className="memory-text">{item.excerpt}</span>
+        <span className="memory-text">{item.excerpt}{item.supersedes ? ` · 替代 ${item.supersedes.slice(0, 8)}` : ""}{item.recallCount ? ` · 召回 ${item.recallCount} 次` : ""}</span>
         <time>{relativeTime(seconds(item.createdAt))}</time>
       </li>)}</ul>
-        : <Empty description={memories.isLoading ? "加载中…" : "还没有记忆，先在上面写入几条"} />}
+        : <Empty description={memories.isLoading ? "加载中…" : appliedQuery ? "没有匹配的记忆" : archiveState === "archived" ? "没有已归档的记忆" : "还没有记忆，先在上面写入几条"} />}
+    <MemoryDrawer base={base} itemId={openId} onClose={() => setOpenId(undefined)} />
   </div>;
 }
 
+export function MemoryDrawer({ base, itemId, onClose, allowHardDelete = false }: { base: string; itemId?: string; onClose: () => void; allowHardDelete?: boolean }) {
+  const { message } = App.useApp();
+  const client = useQueryClient(), account = useSession()?.user.username;
+  const detail = useAdmin<MemoryItem>("memory", `${base}/memories/${encodeURIComponent(itemId ?? "")}`, { enabled: !!itemId, retry: false });
+  const [draft, setDraft] = useState("");
+  useEffect(() => { if (detail.data?.content != null) setDraft(detail.data.content); }, [detail.data?.content, itemId]);
+  const done = (success: string, close = false) => {
+    message.success(success);
+    void client.invalidateQueries({ queryKey: [account] });
+    if (close) onClose();
+  };
+  const save = useMutation({
+    mutationFn: () => send<MemoryItem>("PUT", `${base}/memories/${encodeURIComponent(itemId ?? "")}`, { content: draft }),
+    onSuccess: () => done("正文已保存"),
+    onError: cause => message.error(errorText(cause, "保存失败")),
+  });
+  const archive = useMutation({
+    mutationFn: () => send("POST", `${base}/memories/${encodeURIComponent(itemId ?? "")}/archive`),
+    onSuccess: () => done("已归档，召回不再返回。可以在已归档里恢复。", true),
+    onError: cause => message.error(errorText(cause, "归档失败")),
+  });
+  const restore = useMutation({
+    mutationFn: () => send("POST", `${base}/memories/${encodeURIComponent(itemId ?? "")}/restore`),
+    onSuccess: () => done("已恢复，召回可以再次找到它", true),
+    onError: cause => message.error(errorText(cause, "恢复失败")),
+  });
+  const remove = useMutation({
+    mutationFn: () => send("DELETE", `${base}/memories/${encodeURIComponent(itemId ?? "")}`),
+    onSuccess: () => done("记忆已彻底删除", true),
+    onError: cause => message.error(errorText(cause, "删除失败")),
+  });
+  const item = detail.data;
+  const archived = item?.recordStatus === "archived";
+  const lastRecalled = seconds(item?.lastRecalledAt);
+  return <Drawer title="记忆全文" open={!!itemId} onClose={onClose} width={560} destroyOnClose
+    extra={item && <Space>
+      <Button type="primary" disabled={!draft.trim() || draft === item.content} loading={save.isPending} onClick={() => save.mutate()}>保存</Button>
+      {archived
+        ? <Button loading={restore.isPending} onClick={() => restore.mutate()}>恢复</Button>
+        : <Popconfirm title="归档后召回不再返回这条记忆，之后可以恢复" okText="归档" cancelText="取消" onConfirm={() => archive.mutate()}>
+          <Button danger={!allowHardDelete} loading={archive.isPending}>归档</Button>
+        </Popconfirm>}
+      {allowHardDelete && <Popconfirm title="彻底删除后无法恢复" okText="彻底删除" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => remove.mutate()}>
+        <Button danger loading={remove.isPending}>彻底删除</Button>
+      </Popconfirm>}
+    </Space>}>
+    {detail.error ? <Alert type="error" showIcon message={errorText(detail.error, "读取失败")} /> : item && <>
+      <Space wrap style={{ marginBottom: 12 }}>
+        <LayerTag layer={item.layer} person={item.layer === "member" ? item.person : undefined} />
+        <Tag bordered={false}>{item.kind}</Tag>
+        <Tag bordered={false}>召回 {item.recallCount ?? 0} 次</Tag>
+        {lastRecalled && <Typography.Text type="secondary">最近召回 {relativeTime(lastRecalled)}</Typography.Text>}
+        {archived && <Tag color="default" bordered={false}>已归档</Tag>}
+        {item.supersedes && <Tag bordered={false}>替代 {item.supersedes}</Tag>}
+      </Space>
+      <Input.TextArea value={draft} onChange={event => setDraft(event.target.value)} rows={14} className="full-text" />
+    </>}
+  </Drawer>;
+}
+
+const matchLabels: Record<string, string> = {
+  keyword: "关键词", vector: "向量", exact: "精确", "keyword+vector": "关键词+向量", "vector+keyword": "关键词+向量",
+};
+
 function RecallCard({ hit }: { hit: RecallHit }) {
+  const when = hit.occurredAt || hit.createdAt;
+  const source = matchLabels[hit.matchSource ?? ""] ?? hit.matchSource;
   return <div className={`recall-card is-${hit.layer}`}>
-    <LayerTag layer={hit.layer} person={hit.layer === "member" ? hit.person : undefined} />
+    <div className="recall-card-meta">
+      <LayerTag layer={hit.layer} person={hit.layer === "member" ? hit.person : undefined} />
+      {typeof hit.score === "number" && <Tag bordered={false}>分 {hit.score.toFixed(2)}</Tag>}
+      {source && <Tag bordered={false}>{source}</Tag>}
+      {!!hit.recallCount && <Tag bordered={false}>召回 {hit.recallCount} 次</Tag>}
+      {when && <time title={when}>{relativeTime(seconds(when))}</time>}
+    </div>
     <span>{hit.content}</span>
   </div>;
 }

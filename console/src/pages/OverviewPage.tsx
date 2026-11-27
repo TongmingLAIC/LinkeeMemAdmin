@@ -33,7 +33,9 @@ export function OverviewPage() {
           <dl className="kv">
             <dt>地址</dt><dd><Mono>{engine?.url ?? "—"}</Mono></dd>
             <dt>管理令牌</dt><dd>{engine ? engine.hasToken ? "已填写" : <Typography.Text type="warning">未填写</Typography.Text> : "—"}</dd>
-            {engine?.ok ? <><dt>引擎状态</dt><dd>{engine.grants} 条授权，{engine.revoked} 条吊销</dd></>
+            {engine?.ok ? <><dt>引擎状态</dt><dd>{engine.mode === "personal"
+              ? <span>个人模式（库 <Mono>{engine.profile ?? "shared"}</Mono>），<Link to="/personal">查看记忆</Link></span>
+              : `${engine.grants} 条授权，${engine.revoked} 条吊销`}</dd></>
               : engine && <><dt>原因</dt><dd><Typography.Text type="danger">{engine.message}</Typography.Text></dd></>}
           </dl>
           <Space style={{ marginTop: 14 }}>

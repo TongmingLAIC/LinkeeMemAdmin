@@ -306,6 +306,43 @@ class Store:
             self._db.execute("UPDATE issued SET revoked_at = ? WHERE jti = ?", (int(time.time()), jti))
             self._db.commit()
 
+    def set_member_role(self, member_id: int, role: str) -> None:
+        if role not in ROLES:
+            raise ValueError("角色不正确")
+        with self._lock:
+            cursor = self._db.execute("UPDATE members SET role = ? WHERE id = ?", (role, member_id))
+            self._db.commit()
+        if cursor.rowcount != 1:
+            raise ValueError("成员不存在")
+
+    def delete_member(self, member_id: int) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM clients WHERE member_id = ?", (member_id,))
+            cursor = self._db.execute("DELETE FROM members WHERE id = ?", (member_id,))
+            self._db.commit()
+        if cursor.rowcount != 1:
+            raise ValueError("成员不存在")
+
+    def delete_client(self, client_id: int) -> None:
+        with self._lock:
+            cursor = self._db.execute("DELETE FROM clients WHERE id = ?", (client_id,))
+            self._db.commit()
+        if cursor.rowcount != 1:
+            raise ValueError("接入端不存在")
+
+    def live_issued(self, workspace: str, *, person: str = "", client_id: int | None = None) -> list[dict[str, Any]]:
+        now = time.time()
+        rows = []
+        for row in self.issued(workspace):
+            if row["revoked_at"] or int(row["exp"]) <= now:
+                continue
+            if person and row["person"] != person:
+                continue
+            if client_id is not None and int(row["client_id"]) != client_id:
+                continue
+            rows.append(row)
+        return rows
+
     def add_grant(self, workspace: str, reader: str, subject: str) -> None:
         with self._lock:
             self._db.execute(
@@ -328,6 +365,14 @@ class Store:
             for row in self._all(
                 "SELECT reader, subject, created_at FROM grants WHERE workspace = ? ORDER BY reader, subject",
                 (workspace,),
+            )
+        ]
+
+    def all_grants(self) -> list[dict[str, Any]]:
+        return [
+            dict(row)
+            for row in self._all(
+                "SELECT workspace, reader, subject, created_at FROM grants ORDER BY workspace, reader, subject"
             )
         ]
 

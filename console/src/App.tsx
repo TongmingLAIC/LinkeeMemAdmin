@@ -5,6 +5,7 @@ import { AuditPage } from "./pages/AuditPage";
 import { ConnectionPage } from "./pages/ConnectionPage";
 import { LoginPage } from "./pages/LoginPage";
 import { OverviewPage } from "./pages/OverviewPage";
+import { PersonalMemoryPage } from "./pages/PersonalMemoryPage";
 import { TokensPage } from "./pages/TokensPage";
 import { WorkspaceDetailPage } from "./pages/WorkspaceDetailPage";
 import { WorkspacesPage } from "./pages/WorkspacesPage";
@@ -15,6 +16,7 @@ export function App() {
   return <AppLayout session={session}>
     <Routes>
       <Route path="/overview" element={<OverviewPage />} />
+      <Route path="/personal" element={<PersonalMemoryPage />} />
       <Route path="/workspaces" element={<WorkspacesPage />} />
       <Route path="/workspaces/:name" element={<WorkspaceDetailPage />} />
       <Route path="/tokens" element={<TokensPage />} />

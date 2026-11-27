@@ -9,6 +9,7 @@ import json
 import re
 import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote
 
@@ -18,7 +19,7 @@ from linkee_admin.store import ROLES
 if TYPE_CHECKING:
     from linkee_admin.app import Handler
 
-MAX_BODY = 64 * 1024
+MAX_BODY = 512 * 1024
 TEAM_ACTOR = "@team"
 WORKSPACE_ROUTE = re.compile(r"^/api/workspaces/([^/]+)(?:/(.*))?$")
 
@@ -81,6 +82,10 @@ def _route(handler: "Handler", method: str, path: str, query: dict[str, list[str
             return 200, _save_settings(handler, operator, body)
     if path == "/api/engine/check" and method == "POST":
         return 200, _engine_status(handler)
+    if path == "/api/personal/memories" and method == "GET":
+        return 200, {"items": _personal_memories(handler, query)}
+    if path.startswith("/api/personal/memories/") and method in {"GET", "PUT", "POST", "DELETE"}:
+        return _personal_memory_route(handler, operator, method, path.removeprefix("/api/personal/memories/"), body)
     if path == "/api/audit" and method == "GET":
         limit = _int((query.get("limit") or ["100"])[0], "条数", 1, 500)
         return 200, {"items": store.recent_audit(limit)}
@@ -100,11 +105,19 @@ def _route(handler: "Handler", method: str, path: str, query: dict[str, list[str
         found = store.workspace(unquote(matched.group(1)))
         if not found:
             raise ApiError(404, "团队不存在")
-        return _workspace_route(handler, operator, method, found, matched.group(2) or "", body)
+        return _workspace_route(handler, operator, method, found, matched.group(2) or "", body, query)
     raise ApiError(404, "没有这个接口")
 
 
-def _workspace_route(handler: "Handler", operator: str, method: str, found: dict[str, Any], rest: str, body: dict[str, Any]) -> tuple[int, Any]:
+def _workspace_route(
+    handler: "Handler",
+    operator: str,
+    method: str,
+    found: dict[str, Any],
+    rest: str,
+    body: dict[str, Any],
+    query: dict[str, list[str]],
+) -> tuple[int, Any]:
     app = handler.server.app
     store = app.store
     name = found["name"]
@@ -126,6 +139,26 @@ def _workspace_route(handler: "Handler", operator: str, method: str, found: dict
         member_id = store.add_member(name, person, _text(body, "display_name", required=False), role)
         store.audit(operator, "添加成员", f"{name}/{person}")
         return 201, store.member(member_id)
+    if len(parts) == 2 and parts[0] == "members" and method == "PUT":
+        member = _member_in(store, name, _int(parts[1], "成员"))
+        role = _text(body, "role")
+        if role not in ROLES:
+            raise ApiError(400, "角色不正确")
+        if member["role"] != role:
+            revoked = _revoke_live(app, store, store.live_issued(name, person=member["person"]))
+            store.set_member_role(member["id"], role)
+            store.audit(operator, "修改角色", f"{name}/{member['person']} {member['role']}->{role}，吊销 {revoked}")
+        return 200, store.member(member["id"])
+    if len(parts) == 2 and parts[0] == "members" and method == "DELETE":
+        member = _member_in(store, name, _int(parts[1], "成员"))
+        revoked = _revoke_live(app, store, store.live_issued(name, person=member["person"]))
+        dropped = _drop_grants(app, store, name, member["person"])
+        for client in store.clients(name):
+            if client["member_id"] == member["id"]:
+                store.delete_client(client["id"])
+        store.delete_member(member["id"])
+        store.audit(operator, "移出成员", f"{name}/{member['person']}，吊销 {revoked}，取消授权 {dropped}")
+        return 200, {"ok": True, "revoked": revoked, "grants": dropped}
     if parts == ["clients"] and method == "POST":
         member = store.member(_int(body.get("member_id"), "成员"))
         if not member or member["workspace"] != name:
@@ -134,6 +167,14 @@ def _workspace_route(handler: "Handler", operator: str, method: str, found: dict
         client_id = store.add_client(member["id"], client_name)
         store.audit(operator, "添加接入端", f"{name}/{client_name}")
         return 201, store.client(client_id)
+    if len(parts) == 2 and parts[0] == "clients" and method == "DELETE":
+        client = store.client(_int(parts[1], "接入端"))
+        if not client or client["workspace"] != name:
+            raise ApiError(404, "接入端不存在")
+        revoked = _revoke_live(app, store, store.live_issued(name, client_id=client["id"]))
+        store.delete_client(client["id"])
+        store.audit(operator, "删除接入端", f"{name}/{client['name']}，吊销 {revoked}")
+        return 200, {"ok": True, "revoked": revoked}
     if parts == ["tokens"] and method == "POST":
         hours = _int(body.get("hours", 24), "有效期", 1, 24 * 30)
         jti, token, exp = app.issue(operator, name, _int(body.get("client_id"), "接入端"), hours)
@@ -164,7 +205,33 @@ def _workspace_route(handler: "Handler", operator: str, method: str, found: dict
             store.audit(operator, "取消授权", f"{name}:{reader}->{subject}")
         return 200, {"ok": True}
     if parts == ["memories"] and method == "GET":
-        return 200, {"items": app.engine().memories(name)}
+        limit = _int((query.get("limit") or ["200"])[0], "条数", 1, 1000)
+        return 200, {
+            "items": app.engine().memories(
+                name,
+                limit,
+                query=_query_text(query, "q"),
+                kind=_query_text(query, "kind"),
+                person=_query_text(query, "person"),
+                layer=_query_text(query, "layer"),
+                state=_query_text(query, "state") or "active",
+            )
+        }
+    if len(parts) == 2 and parts[0] == "memories" and method == "GET":
+        return 200, app.engine().memory(name, parts[1])
+    if len(parts) == 2 and parts[0] == "memories" and method == "PUT":
+        updated = app.engine().update_memory(name, parts[1], _text(body, "content"))
+        store.audit(operator, "修改记忆", f"{name}/{parts[1]}")
+        return 200, updated
+    if len(parts) == 2 and parts[0] == "memories" and method == "DELETE":
+        deleted = app.engine().delete_memory(name, parts[1])
+        store.audit(operator, "彻底删除记忆", f"{name}/{parts[1]}")
+        return 200, deleted
+    if len(parts) == 3 and parts[0] == "memories" and parts[2] in {"archive", "restore"} and method == "POST":
+        status = "archived" if parts[2] == "archive" else "active"
+        updated = app.engine().set_memory_status(name, parts[1], status)
+        store.audit(operator, "归档记忆" if status == "archived" else "恢复记忆", f"{name}/{parts[1]}")
+        return 200, updated
     if parts == ["playground", "save"] and method == "POST":
         content = _text(body, "content")
         if len(content) > 2000:
@@ -190,22 +257,60 @@ def _workspace_route(handler: "Handler", operator: str, method: str, found: dict
         people = body.get("people")
         if not isinstance(people, list) or not people or len(people) > 6:
             raise ApiError(400, "选 1 到 6 个成员")
-        columns = []
+        jobs = []
         for person in people:
             member = _member(store, name, str(person))
-            column: dict[str, Any] = {"person": member["person"], "display_name": member["display_name"], "role": member["role"]}
+            jobs.append(
+                {
+                    "person": member["person"],
+                    "display_name": member["display_name"],
+                    "role": member["role"],
+                    "token": app.mint(name, member["person"], member["role"]),
+                }
+            )
+        engine = app.engine()
+        columns: list[dict[str, Any]] = [{} for _ in jobs]
+
+        def _recall_one(index: int, job: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+            column: dict[str, Any] = {
+                "person": job["person"],
+                "display_name": job["display_name"],
+                "role": job["role"],
+            }
             try:
-                found = app.engine().call_tool(app.mint(name, member["person"], member["role"]), "memory_recall", {"query": query, "top_k": 10})
+                found = engine.call_tool(job["token"], "memory_recall", {"query": query, "top_k": 10})
                 column["results"] = [_hit(hit) for hit in found.get("results") or [] if isinstance(hit, dict)]
             except EngineError as exc:
                 column["error"] = str(exc)
-            columns.append(column)
+            return index, column
+
+        with ThreadPoolExecutor(max_workers=min(6, len(jobs))) as pool:
+            futures = [pool.submit(_recall_one, index, job) for index, job in enumerate(jobs)]
+            for future in as_completed(futures):
+                index, column = future.result()
+                columns[index] = column
         return 200, {"query": query, "columns": columns}
     if parts == ["experiences"] and method == "GET":
         return 200, {"items": app.engine().experiences(name)}
+    if len(parts) == 2 and parts[0] == "experiences" and method == "GET":
+        return 200, app.engine().experience(name, parts[1])
+    if len(parts) == 2 and parts[0] == "experiences" and method == "PUT":
+        updated = app.engine().update_experience(
+            name,
+            parts[1],
+            _text(body, "content"),
+            _text(body, "name", required=False),
+            _text(body, "description", required=False),
+        )
+        store.audit(operator, "修改经验", f"{name}/{parts[1]}")
+        return 200, updated
     if len(parts) == 3 and parts[0] == "experiences" and parts[2] == "approve" and method == "POST":
         app.engine().approve(name, parts[1])
         store.audit(operator, "通过经验", f"{name}/{parts[1]}")
+        return 200, {"ok": True}
+    if len(parts) == 3 and parts[0] == "experiences" and parts[2] == "reject" and method == "POST":
+        app.engine().reject_experience(name, parts[1])
+        store.audit(operator, "驳回经验", f"{name}/{parts[1]}")
         return 200, {"ok": True}
     raise ApiError(404, "没有这个接口")
 
@@ -225,16 +330,85 @@ def _engine_status(handler: "Handler") -> dict[str, Any]:
     url = app.store.setting("engine_url", "http://127.0.0.1:8765")
     has_token = bool(app.store.setting("admin_token", ""))
     try:
-        policy = app.engine().policy()
+        status = app.engine().status()
+        mode = str(status.get("mode") or "enterprise")
+        profile = str(status.get("profile") or "shared")
     except EngineError as exc:
-        return {"url": url, "hasToken": has_token, "ok": False, "message": str(exc)}
+        if "404" not in str(exc):
+            return {"url": url, "hasToken": has_token, "ok": False, "message": str(exc)}
+        # 兼容还没提供 /admin/status 的记忆服务进程。
+        mode, profile = "enterprise", "shared"
+    if mode == "personal":
+        return {
+            "url": url,
+            "hasToken": has_token,
+            "ok": True,
+            "mode": "personal",
+            "profile": profile,
+            "grants": 0,
+            "revoked": 0,
+            "reconciled": False,
+        }
+    try:
+        policy, reconciled = _reconcile(app)
+    except EngineError as exc:
+        return {"url": url, "hasToken": has_token, "ok": False, "mode": mode, "profile": profile, "message": str(exc)}
     return {
         "url": url,
         "hasToken": has_token,
         "ok": True,
+        "mode": mode,
+        "profile": profile,
         "grants": len(policy.get("grants") or []),
         "revoked": len(policy.get("revoked") or []),
+        "reconciled": reconciled,
     }
+
+
+def _personal_memories(handler: "Handler", query: dict[str, list[str]]) -> list[dict[str, Any]]:
+    status = _engine_status(handler)
+    if not status.get("ok"):
+        raise EngineError(str(status.get("message") or "连不上记忆服务"))
+    if status.get("mode") != "personal":
+        raise ApiError(400, "当前记忆服务是企业模式，请到团队页管理记忆")
+    profile = str(status.get("profile") or "shared")
+    limit = _int((query.get("limit") or ["200"])[0], "条数", 1, 1000)
+    return handler.server.app.engine().memories(
+        profile,
+        limit,
+        query=_query_text(query, "q"),
+        kind=_query_text(query, "kind"),
+        person=_query_text(query, "person"),
+        layer=_query_text(query, "layer"),
+        state=_query_text(query, "state") or "active",
+    )
+
+
+def _personal_memory_route(handler: "Handler", operator: str, method: str, rest: str, body: dict[str, Any]) -> tuple[int, Any]:
+    status = _engine_status(handler)
+    if not status.get("ok"):
+        raise EngineError(str(status.get("message") or "连不上记忆服务"))
+    if status.get("mode") != "personal":
+        raise ApiError(400, "当前记忆服务是企业模式，请到团队页管理记忆")
+    profile = str(status.get("profile") or "shared")
+    parts = [unquote(part) for part in rest.split("/") if part]
+    store = handler.server.app.store
+    if len(parts) == 1 and method == "GET":
+        return 200, handler.server.app.engine().memory(profile, parts[0])
+    if len(parts) == 1 and method == "PUT":
+        updated = handler.server.app.engine().update_memory(profile, parts[0], _text(body, "content"))
+        store.audit(operator, "修改个人记忆", parts[0])
+        return 200, updated
+    if len(parts) == 1 and method == "DELETE":
+        deleted = handler.server.app.engine().delete_memory(profile, parts[0])
+        store.audit(operator, "删除个人记忆", parts[0])
+        return 200, deleted
+    if len(parts) == 2 and parts[1] in {"archive", "restore"} and method == "POST":
+        record_status = "archived" if parts[1] == "archive" else "active"
+        updated = handler.server.app.engine().set_memory_status(profile, parts[0], record_status)
+        store.audit(operator, "归档个人记忆" if record_status == "archived" else "恢复个人记忆", parts[0])
+        return 200, updated
+    raise ApiError(404, "没有这个接口")
 
 
 def _settings(handler: "Handler") -> dict[str, Any]:
@@ -263,6 +437,13 @@ def _save_settings(handler: "Handler", operator: str, body: dict[str, Any]) -> d
     if token:
         store.save_setting("admin_token", token)
     store.audit(operator, "保存连接", url)
+    try:
+        status = handler.server.app.engine().status()
+        if str(status.get("mode") or "") != "personal":
+            _reconcile(handler.server.app)
+    except EngineError:
+        # 地址已经记下。引擎暂时连不上时，下次检测连接会再把授权和吊销推过去。
+        pass
     return _settings(handler)
 
 
@@ -313,6 +494,10 @@ def _member(store: Any, workspace: str, person: str) -> dict[str, Any]:
 
 
 def _hit(hit: dict[str, Any]) -> dict[str, Any]:
+    try:
+        score = float(hit.get("score") or 0)
+    except (TypeError, ValueError):
+        score = 0.0
     return {
         "id": str(hit.get("id") or ""),
         "layer": str(hit.get("layer") or "member"),
@@ -320,7 +505,88 @@ def _hit(hit: dict[str, Any]) -> dict[str, Any]:
         "kind": str(hit.get("kind") or ""),
         "content": str(hit.get("content") or "")[:400],
         "createdAt": hit.get("createdAt"),
+        "occurredAt": hit.get("occurredAt"),
+        "score": score,
+        "matchSource": str(hit.get("matchSource") or ""),
+        "recallCount": int(hit.get("recallCount") or 0),
     }
+
+
+def _reconcile(app: Any) -> tuple[dict[str, Any], bool]:
+    """引擎上的授权和未过期吊销跟平台记录不一致时，整份推过去。"""
+    local = _local_policy(app.store)
+    remote = app.engine().policy()
+    if _policy_key(local) == _policy_key(remote):
+        return remote, False
+    written = app.engine().replace_policy(local["revoked"], local["grants"])
+    return written if written.get("grants") is not None or written.get("revoked") is not None else local, True
+
+
+def _local_policy(store: Any) -> dict[str, Any]:
+    now = time.time()
+    revoked = [
+        {"jti": row["jti"], "exp": int(row["exp"])}
+        for row in store.issued_all()
+        if row["revoked_at"] and int(row["exp"]) > now
+    ]
+    grants = [
+        {"workspace": row["workspace"], "reader": row["reader"], "subject": row["subject"]}
+        for row in store.all_grants()
+    ]
+    return {"revoked": revoked, "grants": grants}
+
+
+def _policy_key(policy: dict[str, Any]) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+    revoked = tuple(
+        sorted(
+            (str(item.get("jti") or ""), int(item.get("exp") or 0))
+            for item in policy.get("revoked") or []
+            if isinstance(item, dict)
+        )
+    )
+    grants = tuple(
+        sorted(
+            (
+                str(item.get("workspace") or ""),
+                str(item.get("reader") or ""),
+                str(item.get("subject") or ""),
+            )
+            for item in policy.get("grants") or []
+            if isinstance(item, dict)
+        )
+    )
+    return revoked, grants
+
+
+def _revoke_live(app: Any, store: Any, rows: list[dict[str, Any]]) -> int:
+    count = 0
+    for row in rows:
+        app.engine().revoke(row["jti"], int(row["exp"]))
+        store.mark_revoked(row["jti"])
+        count += 1
+    return count
+
+
+def _drop_grants(app: Any, store: Any, workspace: str, person: str) -> int:
+    count = 0
+    for grant in store.grants(workspace):
+        if grant["reader"] != person and grant["subject"] != person:
+            continue
+        app.engine().revoke_grant(workspace, grant["reader"], grant["subject"])
+        store.delete_grant(workspace, grant["reader"], grant["subject"])
+        count += 1
+    return count
+
+
+def _member_in(store: Any, workspace: str, member_id: int) -> dict[str, Any]:
+    member = store.member(member_id)
+    if not member or member["workspace"] != workspace:
+        raise ApiError(404, "成员不存在")
+    return member
+
+
+def _query_text(query: dict[str, list[str]], key: str) -> str:
+    return str((query.get(key) or [""])[0]).strip()
 
 
 def _token_row(row: dict[str, Any]) -> dict[str, Any]:

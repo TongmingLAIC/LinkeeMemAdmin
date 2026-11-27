@@ -9,7 +9,7 @@ import unittest
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -28,15 +28,29 @@ class EngineHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if not self._auth():
             return
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
+        if path == "/admin/status":
+            mode = getattr(self.server, "mode", "enterprise")
+            self._json({"mode": mode, "profile": "shared"})
+            return
         if path == "/admin/policy":
-            self._json({"grants": [], "revoked": []})
+            if getattr(self.server, "mode", "enterprise") == "personal":
+                self._json({"error": "not found"}, 404)
+                return
+            self._json({"grants": getattr(self.server, "policy_grants", []), "revoked": getattr(self.server, "policy_revoked", [])})
             return
         if path == "/admin/memories":
-            self._json({"items": [{"id": "m-1", "layer": "team", "person": "admin", "excerpt": "周会在周一"}]})
+            self._json({"items": [{"id": "m-1", "layer": "team", "person": "admin", "excerpt": "周会在周一", "recordStatus": "active"}]})
+            return
+        if path == "/admin/memory":
+            self._json({"id": "m-1", "layer": "team", "person": "admin", "content": "周会在周一", "recordStatus": "active", "supersedes": ""})
             return
         if path == "/admin/experiences":
             self._json({"items": [{"id": "exp-1", "name": "部署", "person": "zhangsan", "status": "pending", "excerpt": "先检查环境"}]})
+            return
+        if path == "/admin/experience":
+            self._json({"id": "exp-1", "name": "部署", "person": "zhangsan", "status": "pending", "content": "# 部署\n先检查环境"})
             return
         self._json({"error": "not found"}, 404)
 
@@ -47,9 +61,19 @@ class EngineHandler(BaseHTTPRequestHandler):
         if not self._auth():
             return
         length = int(self.headers.get("Content-Length", "0"))
-        payload = json.loads(self.rfile.read(length).decode("utf-8"))
-        self.server.calls.append((self.path, payload))
-        self._json({"ok": True})
+        raw = self.rfile.read(length).decode("utf-8") if length else ""
+        payload = json.loads(raw) if raw else {}
+        path = urlparse(self.path).path
+        self.server.calls.append((path, payload))
+        if path == "/admin/policy":
+            self.server.policy_grants = payload.get("grants") or []
+            self.server.policy_revoked = payload.get("revoked") or []
+            self._json({"grants": self.server.policy_grants, "revoked": self.server.policy_revoked})
+            return
+        self._json({"ok": True, "content": payload.get("content", ""), "recordStatus": "archived" if path.endswith("/archive") else "active"})
+
+    def do_PUT(self) -> None:
+        self.do_POST()
 
     def do_DELETE(self) -> None:
         self.do_POST()
@@ -74,9 +98,31 @@ class EngineHandler(BaseHTTPRequestHandler):
         if claims["role"] == "ingestor" and name == "memory_recall":
             result = {"isError": True, "content": [{"type": "text", "text": "PermissionError: 无权调用 memory_recall"}]}
         elif name == "memory_recall":
-            hits = [{"id": "m-1", "layer": "team", "person": "admin", "content": "周会在周一"}]
+            hits = [
+                {
+                    "id": "m-1",
+                    "layer": "team",
+                    "person": "admin",
+                    "content": "周会在周一",
+                    "score": 0.91,
+                    "occurredAt": "2026-11-26T08:00:00+00:00",
+                    "matchSource": "keyword+vector",
+                    "recallCount": 4,
+                }
+            ]
             if claims["sub"] == "zhangsan":
-                hits.append({"id": "m-2", "layer": "member", "person": "zhangsan", "content": "我喜欢深色主题"})
+                hits.append(
+                    {
+                        "id": "m-2",
+                        "layer": "member",
+                        "person": "zhangsan",
+                        "content": "我喜欢深色主题",
+                        "score": 0.73,
+                        "occurredAt": "2026-11-25T08:00:00+00:00",
+                        "matchSource": "keyword",
+                        "recallCount": 1,
+                    }
+                )
             result = {"structuredContent": {"count": len(hits), "results": hits}}
         else:
             result = {"structuredContent": {"id": "new-1", "layer": arguments.get("layer")}}
@@ -101,11 +147,9 @@ class EngineHandler(BaseHTTPRequestHandler):
 
 
 class AdminFlowTests(unittest.TestCase):
-    def test_operator_can_issue_grant_and_revoke(self):
-        engine = ThreadingHTTPServer(("127.0.0.1", 0), EngineHandler)
-        engine.calls = []
-        engine_thread = threading.Thread(target=engine.serve_forever, daemon=True)
-        engine_thread.start()
+    """旧网页已经关掉，根路径只跳到控制台，不再回管理令牌。"""
+
+    def test_home_redirects_to_the_console(self):
         with tempfile_dir() as directory:
             store = Store(Path(directory) / "admin.sqlite")
             app = AdminApp(store, Path(directory) / "keys")
@@ -116,46 +160,31 @@ class AdminFlowTests(unittest.TestCase):
             thread = threading.Thread(target=httpd.serve_forever, daemon=True)
             thread.start()
             try:
-                port = httpd.server_address[1]
-                engine_port = engine.server_address[1]
-                client = Client(port)
-                client.post("/setup", {"username": "admin", "password": "password-1"})
-                page = client.get("/")
-                self.assertIn("连接记忆服务", page)
-                csrf = _csrf(page)
-                client.post("/", {"csrf": csrf, "engine_url": f"http://127.0.0.1:{engine_port}", "admin_token": "admin-token-0123456789"})
-                client.post("/workspaces", {"csrf": csrf, "name": "alpha", "title": "产品组"})
-                team = client.get("/workspaces/alpha")
-                self.assertIn("产品组", team)
-                client.post("/workspaces/alpha/members", {"csrf": csrf, "person": "zhangsan", "display_name": "张三", "role": "member"})
-                team = client.get("/workspaces/alpha")
-                self.assertIn("张三", team)
-                member_id = store.members("alpha")[0]["id"]
-                client.post("/workspaces/alpha/clients", {"csrf": csrf, "member_id": str(member_id), "name": "cursor"})
-                client_id = store.clients("alpha")[0]["id"]
-                client.post("/workspaces/alpha/tokens", {"csrf": csrf, "client_id": str(client_id), "hours": "24"})
-                revealed = client.last_body
-                self.assertIn("eyJ", revealed)
-                token = revealed.split("<textarea", 1)[1].split(">", 1)[1].split("</textarea>", 1)[0]
-                claims = verify_rs256(app.private.public_key(), token)
-                self.assertEqual((claims["sub"], claims["ws"], claims["client"], claims["role"]), ("zhangsan", "alpha", "cursor", "member"))
-                client.post("/workspaces/alpha/grants", {"csrf": csrf, "reader": "lisi", "subject": "zhangsan"})
-                issued = store.issued("alpha")[0]
-                client.post("/workspaces/alpha/revoke", {"csrf": csrf, "jti": issued["jti"]})
-                client.post("/workspaces/alpha/approve", {"csrf": csrf, "id": "exp-1"})
-                paths = [item[0] for item in engine.calls]
-                self.assertIn("/admin/grants", paths)
-                self.assertIn("/admin/revocations", paths)
-                self.assertIn("/admin/experiences/approve", paths)
-                self.assertEqual(store.issued("alpha")[0]["revoked_at"] is not None, True)
+                connection = HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
+                connection.request("GET", "/")
+                response = connection.getresponse()
+                body = response.read()
+                self.assertEqual(response.status, 303)
+                self.assertEqual(response.getheader("Location"), "/console/")
+                self.assertNotIn(b"admin_token", body)
+                connection.close()
+                connection = HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
+                connection.request(
+                    "POST",
+                    "/",
+                    body=b"admin_token=admin-token-0123456789",
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                )
+                response = connection.getresponse()
+                body = response.read()
+                connection.close()
+                self.assertEqual(response.status, 405)
+                self.assertNotIn(b"admin-token-0123456789", body)
             finally:
                 httpd.shutdown()
                 httpd.server_close()
                 thread.join(timeout=5)
                 store.close()
-                engine.shutdown()
-                engine.server_close()
-                engine_thread.join(timeout=5)
 
 
 class ApiFlowTests(unittest.TestCase):
@@ -282,9 +311,67 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(status, 200)
         columns = {column["person"]: column for column in recall["columns"]}
         self.assertEqual([hit["layer"] for hit in columns["zhangsan"]["results"]], ["team", "member"])
+        first_hit = columns["zhangsan"]["results"][0]
+        self.assertEqual((first_hit["score"], first_hit["matchSource"], first_hit["recallCount"]), (0.91, "keyword+vector", 4))
+        self.assertEqual(first_hit["occurredAt"], "2026-11-26T08:00:00+00:00")
         self.assertEqual([hit["layer"] for hit in columns["lisi"]["results"]], ["team"])
         self.assertIn("无权调用", columns["feed"]["error"])
         self.assertEqual(self.call("GET", "/api/workspaces/alpha/memories")[1]["items"][0]["layer"], "team")
+
+    def test_personal_mode_viewer_allows_listing_and_hard_delete(self):
+        self.engine.mode = "personal"
+        _status, body = self.call("POST", "/api/setup", {"username": "admin", "password": "password-1"})
+        self.token = body["token"]
+        engine_url = f"http://127.0.0.1:{self.engine.server_address[1]}"
+        self.call("PUT", "/api/settings", {"engineUrl": engine_url, "adminToken": "admin-token-0123456789"})
+        status, checked = self.call("POST", "/api/engine/check")
+        self.assertEqual((status, checked["ok"], checked["mode"]), (200, True, "personal"))
+        self.assertEqual(self.call("GET", "/api/personal/memories")[1]["items"][0]["id"], "m-1")
+        self.assertEqual(self.call("GET", "/api/personal/memories/m-1")[1]["content"], "周会在周一")
+        self.assertEqual(self.call("PUT", "/api/personal/memories/m-1", {"content": "改过"})[0], 200)
+        self.assertEqual(self.call("DELETE", "/api/personal/memories/m-1")[0], 200)
+        self.assertIn("/admin/memories/delete", [item[0] for item in self.engine.calls])
+
+    def test_governance_reconcile_and_offboarding(self):
+        _status, body = self.call("POST", "/api/setup", {"username": "admin", "password": "password-1"})
+        self.token = body["token"]
+        engine_url = f"http://127.0.0.1:{self.engine.server_address[1]}"
+        self.call("PUT", "/api/settings", {"engineUrl": engine_url, "adminToken": "admin-token-0123456789"})
+        self.call("POST", "/api/workspaces", {"name": "alpha"})
+        _status, member = self.call("POST", "/api/workspaces/alpha/members", {"person": "zhangsan", "display_name": "张三", "role": "member"})
+        self.call("POST", "/api/workspaces/alpha/members", {"person": "lisi", "role": "admin"})
+        _status, client = self.call("POST", "/api/workspaces/alpha/clients", {"member_id": member["id"], "name": "cursor"})
+        _status, issued = self.call("POST", "/api/workspaces/alpha/tokens", {"client_id": client["id"], "hours": 24})
+        self.call("POST", "/api/workspaces/alpha/grants", {"reader": "lisi", "subject": "zhangsan"})
+        self.engine.calls.clear()
+
+        status, checked = self.call("POST", "/api/engine/check")
+        self.assertEqual(status, 200)
+        self.assertTrue(checked["reconciled"])
+        self.assertEqual(self.engine.policy_grants, [{"workspace": "alpha", "reader": "lisi", "subject": "zhangsan"}])
+        status, again = self.call("POST", "/api/engine/check")
+        self.assertFalse(again["reconciled"])
+
+        self.assertEqual(self.call("GET", "/api/workspaces/alpha/experiences/exp-1")[1]["content"], "# 部署\n先检查环境")
+        self.assertEqual(self.call("PUT", "/api/workspaces/alpha/experiences/exp-1", {"content": "改过的全文", "name": "部署", "description": ""})[0], 200)
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/experiences/exp-1/reject")[0], 200)
+        self.assertEqual(self.call("GET", "/api/workspaces/alpha/memories/m-1")[1]["content"], "周会在周一")
+        self.assertEqual(self.call("PUT", "/api/workspaces/alpha/memories/m-1", {"content": "周会改到周二"})[0], 200)
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/memories/m-1/archive")[0], 200)
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/memories/m-1/restore")[0], 200)
+
+        status, changed = self.call("PUT", f"/api/workspaces/alpha/members/{member['id']}", {"role": "admin"})
+        self.assertEqual(status, 200)
+        self.assertEqual(changed["role"], "admin")
+        self.assertIsNotNone(self.store.issued_one(issued["jti"])["revoked_at"])
+        self.assertIn("/admin/revocations", [item[0] for item in self.engine.calls])
+
+        status, removed = self.call("DELETE", f"/api/workspaces/alpha/members/{member['id']}")
+        self.assertEqual(status, 200)
+        self.assertEqual(removed["grants"], 1)
+        self.assertEqual(self.store.members("alpha")[0]["person"], "lisi")
+        self.assertEqual(self.store.grants("alpha"), [])
+        self.assertEqual(self.store.clients("alpha"), [])
 
     def test_engine_errors_become_502(self):
         _status, body = self.call("POST", "/api/setup", {"username": "admin", "password": "password-1"})
@@ -307,50 +394,6 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(get("/console/assets/app.js")[:2], (200, "text/javascript; charset=utf-8"))
         self.assertIn("root", get("/console/workspaces/alpha")[2])
         self.assertIn("root", get("/console/../../admin.sqlite")[2])
-
-
-class Client:
-    def __init__(self, port: int) -> None:
-        self.port = port
-        self.cookie = ""
-        self.location = "/"
-        self.last_body = ""
-
-    def get(self, path: str) -> str:
-        connection = HTTPConnection("127.0.0.1", self.port, timeout=5)
-        connection.request("GET", path, headers={"Cookie": self.cookie})
-        response = connection.getresponse()
-        body = response.read().decode("utf-8")
-        self._cookie(response)
-        connection.close()
-        return body
-
-    def post(self, path: str, form: dict[str, str]) -> None:
-        raw = urlencode(form).encode("utf-8")
-        connection = HTTPConnection("127.0.0.1", self.port, timeout=10)
-        connection.request(
-            "POST",
-            path,
-            body=raw,
-            headers={"Content-Type": "application/x-www-form-urlencoded", "Cookie": self.cookie},
-        )
-        response = connection.getresponse()
-        response.read()
-        self._cookie(response)
-        if response.status == 303:
-            self.location = response.getheader("Location") or "/"
-            if self.location.startswith("/"):
-                self.last_body = self.get(self.location)
-        connection.close()
-
-    def _cookie(self, response) -> None:
-        raw = response.getheader("Set-Cookie")
-        if raw and "linkee_admin=" in raw:
-            self.cookie = raw.split(";", 1)[0]
-
-
-def _csrf(page: str) -> str:
-    return page.split('name="csrf" value="', 1)[1].split('"', 1)[0]
 
 
 class tempfile_dir:

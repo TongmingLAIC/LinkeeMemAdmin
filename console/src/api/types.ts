@@ -3,7 +3,8 @@
 export type Role = "member" | "admin" | "team_bot" | "ingestor";
 
 export interface EngineStatus {
-  url: string; hasToken: boolean; ok: boolean; message?: string; grants?: number; revoked?: number;
+  url: string; hasToken: boolean; ok: boolean; message?: string; grants?: number; revoked?: number; reconciled?: boolean;
+  mode?: "personal" | "enterprise"; profile?: string;
 }
 
 export interface WorkspaceSummary {
@@ -41,17 +42,27 @@ export interface WorkspaceDetail {
   members: Member[]; clients: Client[]; tokens: IssuedToken[]; grants: Grant[];
 }
 
-/** 记忆服务返回的待评测经验；字段以记忆服务为准，这里只列控制台用到的。 */
-export interface Experience { id: string; name?: string; person?: string; status?: string; excerpt?: string }
+/** 记忆服务返回的待评测经验。列表只有摘录，打开详情才有全文。 */
+export interface Experience {
+  id: string; name?: string; description?: string; person?: string; status?: string; layer?: Layer;
+  excerpt?: string; content?: string; scripts?: unknown[]; references?: unknown[]; recordStatus?: string; createdAt?: number;
+}
 
 export interface Created { jti: string; token: string; exp: number }
 
 export type Layer = "team" | "member";
 
 /** 记忆服务管理接口列出的一条记忆。createdAt 是 Unix 秒（可能带小数）。 */
-export interface MemoryItem { id: string; kind: string; layer: Layer; person: string; agent: string; status: string; excerpt: string; createdAt: number }
+export interface MemoryItem {
+  id: string; kind: string; layer: Layer; person: string; agent: string; status: string;
+  recordStatus?: string; supersedes?: string; excerpt?: string; content?: string; createdAt: number;
+  recallCount?: number; lastRecalledAt?: number | string;
+}
 
-/** 召回结果里的一条。createdAt 是 ISO 时间。 */
-export interface RecallHit { id: string; layer: Layer; person: string; kind: string; content: string; createdAt?: string }
+/** 召回结果里的一条。createdAt / occurredAt 是 ISO 时间。 */
+export interface RecallHit {
+  id: string; layer: Layer; person: string; kind: string; content: string;
+  createdAt?: string; occurredAt?: string; score?: number; matchSource?: string; recallCount?: number;
+}
 
 export interface RecallColumn { person: string; display_name: string; role: Role; results?: RecallHit[]; error?: string }

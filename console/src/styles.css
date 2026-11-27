@@ -157,7 +157,10 @@ body { margin: 0; background: var(--canvas); color: var(--ink); -webkit-font-smo
 .memory-list-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 4px; border-top: 1px solid #EEF1F6; padding-top: 14px; }
 .memory-list-head .spacer { flex: 1; }
 .memory-list { list-style: none; margin: 0; padding: 0; }
-.memory-list li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: baseline; padding: 9px 0; border-top: 1px solid #EEF1F6; font-size: 13px; }
+.memory-list li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: baseline; padding: 9px 0; border-top: 1px solid #EEF1F6; font-size: 13px; cursor: pointer; }
+.full-text, .full-text textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.recall-card-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
+.recall-card-meta time { color: var(--faint); font-size: 12px; }
 .memory-list li:first-child { border-top: 0; }
 .memory-list .ant-tag { margin: 0; }
 .memory-list .memory-text { overflow-wrap: anywhere; }
