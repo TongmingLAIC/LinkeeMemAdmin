@@ -1,92 +1,210 @@
-# LinkeeMem 管理平台
+<p align="center">
+  <strong>LinkeeMemAdmin</strong>
+</p>
 
-这是 LinkeeMem 的管理平台。它单独运行，不提供 MCP，也不保存记忆正文。记忆仍在 LinkeeMem 里。平台负责登记团队、成员和客户端，签发访问令牌，并在记忆服务上登记吊销、授权和经验通过。
+<p align="center">The admin platform for LinkeeMem · Teams, members, access tokens and memory governance</p>
 
-不配置团队公钥时，记忆服务就是一套正常的 MCP：本地 stdio 或云端 HTTP 用一把共享令牌，不需要这个平台。团队管理是企业增强。需要按人、按团队隔离时，再把公钥配到记忆服务；配上之后，HTTP 入口只接受这里签发的令牌。本地 stdio 不经过这道校验。
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-## 安装
+<p align="center">
+  <a href="#overview">What it is</a> · <a href="#architecture">Architecture</a> · <a href="#features">Features</a> · <a href="#quick-start">Quick start</a> · <a href="#connect">Connect to LinkeeMem</a> · <a href="#workflow">Workflow</a> · <a href="#configuration">Configuration</a> · <a href="#data">Data and security</a> · <a href="#development">Development and tests</a> · <a href="#faq">FAQ</a> · <a href="#contributing">Contributing</a> · <a href="#contributors">Contributors</a> · <a href="#licensing">Licensing</a> · <a href="#acknowledgements">Acknowledgements</a> · <a href="#about">About us</a>
+</p>
 
-项目使用 uv 管理 Python 和依赖，通过 `.python-version` 固定使用 Python 3.12。控制台需要 Node.js 20 或更高版本。
+<a id="overview"></a>
 
-### 安装 uv
+## What LinkeeMemAdmin is
 
-首次使用时，按 [uv 官方安装说明](https://docs.astral.sh/uv/getting-started/installation/) 安装。已安装 uv 时可以跳过此步骤。
+**LinkeeMemAdmin is the admin platform for [LinkeeMem](https://github.com/TongmingLAIC/LinkeeMem), the memory component of Linkee OS. It registers teams, members and clients, issues access tokens, and records token revocations, cross-person grants and experience decisions on the memory service.** It runs as a separate process and exposes no MCP tools. Memory content stays in LinkeeMem; the platform manages it through LinkeeMem's `/admin` API.
 
-WSL、Linux 或 macOS：
+- **Without a team public key, the platform is not needed.** LinkeeMem is then a plain MCP server: local stdio or cloud HTTP with one shared token.
+- **Team management is an enterprise add-on.** When memories must be isolated per person and per team, give LinkeeMem the platform's public key. From then on the LinkeeMem HTTP endpoint accepts only tokens issued by the platform; local stdio does not go through this check.
+- **The platform stores no memory content.** Its database holds the platform account, teams, members, clients, issued tokens, cross-person grants and the audit log.
+- **Changes to people are closed out.** Removing a member revokes the member's unexpired tokens, deletes the member's clients and drops grants involving the member. Changing a role or deleting a client revokes the corresponding tokens.
+- **Personal memories can be managed too.** When LinkeeMem has no team public key, connect with the shared token to view, edit, archive or permanently delete the memories of that library in the personal library page.
+
+<a id="architecture"></a>
+
+## Architecture
+
+```text
+ browser
+    |  http://127.0.0.1:8780  (HTTPS from a reverse proxy when shared)
+    v
+ console/               React 19 + antd 5 single-page app, built into console/dist/,
+    |                    served at /console/
+    |  same-origin /api, session token in Authorization: Bearer
+    v
+ linkee_admin/
+    app.py     HTTP server, static console, key loading, token minting
+    api.py     /api routes
+    store.py   one SQLite file
+    tokens.py  RS256 signing with the key pair in data/keys/
+    engine.py  HTTP client to LinkeeMem
+    |
+    +-- /admin/*   bearer <admin token>        status, policy, revocations, grants, memories, experiences
+    +-- /mcp       short-lived token minted    memory_save and memory_recall for the playground
+    v
+ LinkeeMem              memories stay here
+```
+
+| Layer | Location | Responsibility |
+| --- | --- | --- |
+| Console | `console/` | React 19, antd 5, TanStack Query and React Router, built with Vite. Calls the same-origin `/api`. |
+| Service | `linkee_admin/app.py`, `linkee_admin/api.py` | An HTTP server written with the Python standard library: serves the console under `/console/` and the JSON API under `/api`. |
+| Token issuing | `linkee_admin/tokens.py`, `app.py` | Loads the RSA key pair from `data/keys/` at start-up and signs RS256 tokens. |
+| Storage | `linkee_admin/store.py` | One SQLite file with the account, teams, members, clients, issued tokens, cross-person grants and the audit log. Passwords are salted and stored with PBKDF2-HMAC-SHA256. |
+| Engine link | `linkee_admin/engine.py` | Calls the `/admin` API of LinkeeMem; the playground calls `/mcp` with a temporary 5-minute token. |
+
+The console interface is currently available in Chinese only. Memory management, experience review and the personal library depend on the matching routes under LinkeeMem `/admin`; use the current version on the LinkeeMem `master` branch.
+
+<a id="features"></a>
+
+## Features
+
+| Feature | What it does |
+| --- | --- |
+| Platform account | Created on first visit; there is exactly one. The session token after login is valid for 12 hours and kept in the browser's `sessionStorage`, so closing the tab ends it. |
+| Teams | Create and search. The team identifier is the library name inside LinkeeMem and cannot be changed later. |
+| Members and roles | Add members with a role: `member`, `admin`, `team_bot` or `ingestor`. The person identifier goes into the token; LinkeeMem uses it to tell personal memories apart. |
+| Clients and tokens | Register a client for a member (for example cursor or codex), then issue a token for it, valid for 1 to 720 hours. A token is shown once, and the platform keeps no token text. Tokens of all teams can be listed, filtered and revoked in one place. |
+| Offboarding and changes | Removing a member revokes the member's unexpired tokens, deletes the clients and drops grants involving the member. Changing a role or deleting a client revokes the corresponding tokens. |
+| Cross-person reading | By default a member sees team memories and the member's own personal memories. Grant a member access to another person's personal memories when needed. |
+| Team memory management | Search by text, filter by active or archived and by team or personal; view the full text, edit, archive and restore. |
+| Memory playground | Write one memory as the team or as a member, then recall with the same question for up to 6 members side by side to compare what each of them gets. |
+| Pending experiences | Open the full text of an experience generated by LinkeeMem, edit it, then approve or reject it. |
+| Personal library | When LinkeeMem has no team public key: view, edit, archive, restore and permanently delete the memories of that library. |
+| Policy reconciliation | When the connection is saved or checked, grants and revocations on LinkeeMem that differ from the platform's records are replaced by the platform's records as a whole. |
+| Audit log | Every change made on the platform is one entry. Search and filter, up to the latest 500 entries. |
+
+<a id="quick-start"></a>
+
+## Quick start
+
+Python 3.11 or later is required (`.python-version` in the repository names 3.12); [uv](https://docs.astral.sh/uv/) is the recommended manager. Building the console needs Node.js and npm: Vite 7 requires Node.js 20.19 or 22.12 and later.
+
+```bash
+uv sync --locked
+cd console
+npm ci
+npm run build
+cd ..
+uv run --locked python scripts/run_admin.py
+```
+
+- `uv sync --locked` installs the dependencies from `uv.lock` and prepares Python and the project's `.venv/` automatically. The backend's only third-party dependency is `cryptography`.
+- `npm ci` installs the console dependencies from `package-lock.json`, and `npm run build` builds the console into `console/dist/`. The build output is not committed; the platform serves it under `/console/`. After pulling changes under `console/`, build again; the platform does not need a restart.
+- Without uv, create a virtual environment yourself, run `pip install -e .`, and start `scripts/run_admin.py` with that environment's `python`.
+
+Then open <http://127.0.0.1:8780/console/>. The first visit creates the platform account: a username of at least 3 characters and a password of at least 8 characters. The account only logs into the admin pages and is never written into memory; there is exactly one, and no second one can be created. <http://127.0.0.1:8780/> redirects to the console. Press `Ctrl+C` to stop.
+
+### Install uv
+
+WSL, Linux or macOS:
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
-uv --version
 ```
 
-Windows PowerShell：
+Windows PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-uv --version
 ```
 
-安装后重新打开终端，让安装器配置的 PATH 生效。
+Open a new terminal afterwards so that the PATH configured by the installer takes effect.
 
-### 部署项目环境
+<a id="connect"></a>
 
-进入项目目录，按锁文件安装 Python 依赖，再构建控制台：
+## Connect to LinkeeMem
 
-```bash
-cd /path/to/LinkeeMemAdmin
-uv sync --locked
-cd console
-npm install
-npm run build
+The memory features work through the HTTP endpoint of LinkeeMem. Start the LinkeeMem HTTP service first, then open "记忆服务连接" (connection) in the console sidebar, enter its address and token, save and click "检测连接" (check connection). The address defaults to `http://127.0.0.1:8765`.
+
+LinkeeMem runs in two ways, and the pages that work on the platform differ accordingly:
+
+| Mode | On the LinkeeMem side | Enter under the connection page | Pages that work |
+| --- | --- | --- | --- |
+| Personal | No team public key; the HTTP endpoint uses the shared token | The shared token `LINKEE_MCP_TOKEN` | The personal library |
+| Enterprise | `LINKEE_AUTH_PUBLIC_KEY_FILE` and `LINKEE_ADMIN_TOKEN` are set | The admin token `LINKEE_ADMIN_TOKEN` | Every page except the personal library |
+
+Tokens are at least 16 characters. In both modes the value is the token LinkeeMem actually uses; the platform sends it to LinkeeMem's `/admin`.
+
+### Enterprise mode: give LinkeeMem the public key
+
+At start-up the platform generates an RSA key pair under `data/keys/`; the private key stays on the platform's machine. Set the public key path and the admin token in the environment or the `.env` file of LinkeeMem, then restart its HTTP service:
+
+```text
+LINKEE_AUTH_PUBLIC_KEY_FILE=<admin platform>/data/keys/public.pem
+LINKEE_ADMIN_TOKEN=<at least 16 characters>
 ```
 
-如果项目位于其他位置，请相应调整 `cd` 路径。uv 会自动准备 Python 3.12 和 `.venv/` 虚拟环境，无需另外安装系统 Python 或执行 `pip install`。依赖是 `cryptography`，具体版本记录在 `uv.lock` 中。控制台构建到 `console/dist/`，不进入代码仓库；没构建时打开控制台会提示先构建。更新代码后如果 `console/` 有改动，重新执行 `npm run build`。
+The connection page shows the actual public key path and prepares these two lines for copying.
 
-## 启动
+- From then on `/mcp` on LinkeeMem accepts only tokens issued by the platform; the shared token is no longer used there.
+- `/admin` on LinkeeMem is reserved for the admin platform. Keep both on the same machine or the same private network, and do not expose `/admin` on a public host name.
+- Tokens issued by the platform are RS256 JWTs carrying `sub` (person identifier), `ws` (team), `role`, `client` (client name), `jti` (token id) and the expiry time. LinkeeMem verifies the signature with the public key and checks `jti` against its revocations.
 
-在项目目录执行（Bash 和 PowerShell 写法相同）：
+### Personal mode: connect with the shared token
 
-```bash
-uv run --locked python scripts/run_admin.py
-```
+When LinkeeMem has no team public key, enter its shared token `LINKEE_MCP_TOKEN` on the connection page. Once connected, the personal library page shows the memories of the current LinkeeMem library, which can be viewed, edited, archived, restored and permanently deleted. In this mode LinkeeMem offers no teams, cross-person grants or experience review, and the platform is used only to manage the memories of that one library.
 
-无需激活虚拟环境。启动后在浏览器打开控制台 http://127.0.0.1:8780/console/ ，第一次打开时创建平台账号。这个账号只用来登录管理页面，不会写进记忆。按 `Ctrl+C` 停止服务。
+<a id="workflow"></a>
 
-默认只监听本机。http://127.0.0.1:8780/ 会跳到 /console/ 。旧的服务端渲染页面已经停用。
+## Workflow
 
-## 控制台
+The usual order in enterprise mode:
 
-控制台在 `console/` 目录，用 React 19、antd 5、TanStack Query 和 Vite 编写。它调用管理平台的 `/api` JSON 接口，用登录得到的会话令牌做 `Authorization: Bearer` 鉴权。构建产物 `console/dist/` 由管理平台在 `/console/` 下提供。
+1. **Create a team.** On the "团队" (teams) page. The team identifier is the library name inside LinkeeMem.
+2. **Add members.** Open the team, add members and assign a role. A person identifier is unique within a team, for example an employee ID or pinyin name.
+3. **Register clients and issue tokens.** Register a client for a member (such as cursor or codex), then issue a token for it, valid for 1 to 720 hours, 24 by default. A token is shown once; if it was not copied, revoke it and issue a new one. Hand the token to an agent in the `Authorization: Bearer <token>` header of its MCP configuration, as shown by `integrations/mcp.remote.example.json` in the LinkeeMem repository.
+4. **Rehearse once.** In the team's "记忆" (memory) tab, a write as the team goes into the shared team memories and a write as a member goes into that member's personal memories. Then pick up to 6 members and recall with the same question to compare what each of them sees. The list below marks each memory as team or personal. Rehearsal writes real memories that stay in the team's library.
+5. **Grant cross-person reading when needed.** In "跨人阅读", let a member view another person's personal memories.
+6. **Review experiences.** In "待评测经验", open the full text of an experience generated by LinkeeMem. Edit its name, description and body first if needed, then approve or reject it. Once approved, the experience becomes a team memory in LinkeeMem; once rejected, it is archived and leaves the pending list.
+7. **Manage the library.** In the list under the "记忆" tab, search and filter, open a memory to read the full text, edit, archive or restore it. An archived memory is no longer returned by recall and can be restored later.
 
-开发时先启动管理平台，再在 `console/` 执行 `npm run dev`，打开 http://127.0.0.1:8781 。Vite 会把 `/api` 转给 8780；管理平台在别的地址时，用 `LINKEE_ADMIN_URL` 指定。`npm test` 运行前端测试，`npm run typecheck` 做类型检查。
+The "访问令牌" (tokens) page lists the tokens of all teams, filtered by active, expiring or ended, with revocation. The "操作记录" (audit) page records every change made on the platform.
 
-## 运行配置
+Roles take effect in LinkeeMem and are checked on every call:
 
-以下环境变量用于配置服务。默认只监听本机 `127.0.0.1:8780`。
+| Role | Name in the console | What it can do |
+| --- | --- | --- |
+| `member` | 成员 | Read team memories and the member's own personal memories; writes are recorded under the member's name |
+| `admin` | 团队管理员 | See every memory in the team and roll the memories of several people up into team memories |
+| `team_bot` | 只读团队智能体 | Read team memories only |
+| `ingestor` | 只采集 | Write only; cannot recall |
 
-自定义端口或数据目录时，在命令前设置环境变量：
+<a id="configuration"></a>
+
+## Configuration
+
+Three environment variables configure the service. By default it listens only on `127.0.0.1:8780`.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `LINKEE_ADMIN_HOST` | `127.0.0.1` | Listen address |
+| `LINKEE_ADMIN_PORT` | `8780` | Listen port |
+| `LINKEE_ADMIN_DATA` | `data/` in this directory | Database and key directory |
+
+To use another port or data directory, set the variables before the command:
 
 ```bash
 LINKEE_ADMIN_PORT=8790 LINKEE_ADMIN_DATA=/path/to/admin-data uv run --locked python scripts/run_admin.py
 ```
 
-PowerShell 中先设置再启动：
+In PowerShell, set them first and then start:
 
 ```powershell
 $env:LINKEE_ADMIN_PORT = "8790"; $env:LINKEE_ADMIN_DATA = "D:\admin-data"
 uv run --locked python scripts/run_admin.py
 ```
 
-| 环境变量 | 默认 | 作用 |
-| --- | --- | --- |
-| `LINKEE_ADMIN_HOST` | `127.0.0.1` | 监听地址 |
-| `LINKEE_ADMIN_PORT` | `8780` | 监听端口 |
-| `LINKEE_ADMIN_DATA` | 本目录下的 `data/` | 数据库和密钥目录 |
+The platform reads environment variables directly and does not load a `.env` file; pass the configuration from the deployment environment.
 
-### 部署到服务器
+### Serving a team
 
-平台的登录和令牌签发都走 HTTP，默认只监听本机。给团队用时，保持 `LINKEE_ADMIN_HOST=127.0.0.1`，由反向代理提供 HTTPS，并只对内网或 VPN 开放，例如 Caddy：
+Login and token issuing both go over HTTP, and the platform listens only on the local machine by default. To serve a team, keep `LINKEE_ADMIN_HOST=127.0.0.1`, have a reverse proxy provide HTTPS, and open it only to the intranet or a VPN, for example with Caddy:
 
 ```text
 admin.example.com {
@@ -94,64 +212,124 @@ admin.example.com {
 }
 ```
 
-记忆服务的 `/admin` 只给管理平台调用，两者最好在同一台机器或同一内网里，不要把 `/admin` 挂到公网主机名上。
+The platform does not implement HTTPS itself, and its login endpoint has no rate limiting or lockout. Do not expose it to the public internet.
 
-## 连接记忆服务
+<a id="data"></a>
 
-启动后会在 `data/keys/` 生成一对密钥。私钥留在本机。在记忆服务的环境变量或它的 `.env` 文件里配置公钥路径和管理令牌，然后重启记忆服务：
+## Data and security
 
-```text
-LINKEE_AUTH_PUBLIC_KEY_FILE=<管理平台>/data/keys/public.pem
-LINKEE_ADMIN_TOKEN=<至少 16 个字符>
-```
+By default the database and the signing keys are kept in `data/`, which is not committed. When using another data directory, prefer an absolute path outside the repository.
 
-然后在控制台左侧的「记忆服务连接」页填写记忆服务地址和管理令牌，保存后点「检测连接」。地址默认是 `http://127.0.0.1:8765`。管理令牌必须和记忆服务的 `LINKEE_ADMIN_TOKEN` 相同，平台用它调用记忆服务的 `/admin`。
-
-## 页面上做什么
-
-1. 在「团队」页新建团队。团队标识就是记忆服务里的库名。
-2. 进入团队，添加成员，并指定角色。
-3. 在团队的「记忆」标签里演练：以团队身份写入的是共享记忆，以成员身份写入的是个人记忆；再用同一个问题按几位成员分别召回，对比每个人能看到什么。下方列表按「团队共享」和「个人」标出每条记忆所在的层。
-4. 为成员登记接入端（如 cursor、codex），再签发令牌。令牌只显示一次，没复制就吊销后重签。所有团队的令牌也可以在「访问令牌」页统一查看和吊销。
-5. 需要时在「跨人阅读」里给某个成员额外查看另一个人的个人记忆。成员默认可看团队记忆和自己的个人记忆。
-6. 在「待评测经验」里查看记忆服务生成的经验。通过后，这条经验在记忆服务里成为团队记忆。
-
-「操作记录」页记下平台上的每一次改动。
-
-角色：
-
-| 角色 | 页面上的名称 | 能做的事 |
-| --- | --- | --- |
-| `member` | 成员 | 读团队记忆和自己的个人记忆，写入记到自己名下 |
-| `admin` | 团队管理员 | 查看该团队里的全部记忆 |
-| `team_bot` | 只读团队智能体 | 只读团队记忆 |
-| `ingestor` | 只采集 | 只写入，不能召回 |
-
-## 数据放在哪里
-
-默认数据库和签发密钥保存在 `data/`，不进入代码仓库。自定义数据目录时，建议使用仓库外的绝对路径。
-
-管理平台直接读取环境变量，不会自动加载 `.env` 文件；请由部署环境传入配置。
-
-| 路径 | 内容 |
+| Path | Content |
 | --- | --- |
-| `data/admin.sqlite` | 平台账号、团队、成员、客户端、签发记录和操作记录 |
-| `data/keys/private.pem` | 签发令牌的私钥，只留在本机 |
-| `data/keys/public.pem` | 交给记忆服务的公钥 |
+| `data/admin.sqlite` | Platform account, sessions, connection settings, teams, members, clients, issued tokens, cross-person grants and the audit log |
+| `data/keys/private.pem` | The private key that signs tokens; it stays on this machine |
+| `data/keys/public.pem` | The public key handed to LinkeeMem |
 
-**备份私钥。** 已签发的令牌都由 `data/keys/private.pem` 签名。私钥丢失或被删除后，平台下次启动会生成一对新密钥：之前签发的令牌全部失效，记忆服务也要换成新的公钥并重启，再给每个接入端重新签发。备份 `data/` 时要带上 `keys/`，并且不要把私钥发给别人或提交进仓库。
+- **Memory content is not here.** Memories live in LinkeeMem, and the platform reads and writes them through its API every time. The one exception is the audit log: a playground write leaves the first 60 characters of what was written.
+- **Treat `data/` as key material.** The admin token and the session tokens are stored in the database in plain text. Do not commit them or put them in shared backups.
+- **Login.** Passwords are salted and stored with PBKDF2-HMAC-SHA256 (200,000 rounds). The session token is valid for 12 hours; the console keeps it in `sessionStorage`, so closing the tab ends it. Requests carry it in the `Authorization: Bearer` header; no cookie is used.
+- **Tokens are shown once.** After issuing, the platform keeps only the token id, expiry time and revocation state, not the token text. The admin token is never sent back to the console once saved; only its last 4 characters are shown for checking.
+- **Back up the private key.** Every issued token is signed by `data/keys/private.pem`. If the private key is lost or deleted, the platform generates a new key pair at the next start: all previously issued tokens stop working, LinkeeMem must be given the new public key and restarted, and every client needs a new token. Include `keys/` when backing up `data/`, and never send the private key to anyone.
 
-## 常见问题
+<a id="development"></a>
 
-- **打开控制台提示「控制台还没有构建」**：在 `console/` 执行 `npm install` 和 `npm run build`，刷新页面即可，不用重启平台。
-- **「检测连接」失败**：先确认记忆服务在运行、地址可达；再确认这里填的管理令牌和记忆服务的 `LINKEE_ADMIN_TOKEN` 完全一致，并且记忆服务配了 `LINKEE_AUTH_PUBLIC_KEY_FILE`。改了记忆服务的配置要重启它。
-- **智能体用签发的令牌连不上**：确认记忆服务用的公钥就是这里 `data/keys/public.pem`，令牌没有过期或被吊销，接入端的团队标识和成员与签发时一致。
-- **启动时报端口被占用**：已有一个平台在运行，或端口被别的程序占用。用 `LINKEE_ADMIN_PORT` 换一个端口。
+## Development and tests
 
-## 测试
+The backend is under `linkee_admin/` and tested with the standard library's `unittest`; the console is under `console/`, tested with Vitest and type-checked with `tsc`.
 
 ```bash
 uv run --locked python -m unittest discover -s tests -v
+cd console
+npm test
+npm run typecheck
 ```
 
-后端测试用一个假的记忆服务，不需要真实的记忆服务在运行。前端测试和类型检查在 `console/` 执行 `npm test` 和 `npm run typecheck`。
+The backend tests use a fake LinkeeMem, so no real memory service has to run; the console tests mock requests in jsdom. Neither suite needs external network access.
+
+When working on the console, start the platform first, then run `npm run dev` in `console/` and open <http://127.0.0.1:8781>. Vite forwards `/api` to port 8780; set `LINKEE_ADMIN_URL` when the platform runs elsewhere.
+
+<a id="faq"></a>
+
+## FAQ
+
+- **The console says it has not been built yet.** Run `npm ci` (or `npm install`) and `npm run build` in `console/`, then refresh the page. The platform does not need a restart.
+- **"检测连接" (check connection) fails.** Confirm that the LinkeeMem HTTP service is running and reachable, and that the token entered here is exactly the one LinkeeMem uses: `LINKEE_ADMIN_TOKEN` in enterprise mode, `LINKEE_MCP_TOKEN` in personal mode. In enterprise mode also confirm that LinkeeMem has `LINKEE_AUTH_PUBLIC_KEY_FILE` set. Restart LinkeeMem after changing its configuration.
+- **An agent cannot connect with an issued token.** Confirm that LinkeeMem uses this platform's `data/keys/public.pem`, that the token has neither expired nor been revoked, and that the client's team and member match what was used when issuing.
+- **The personal library says the memory service runs in team mode.** The personal library is unavailable while LinkeeMem has a team public key; manage memories from the "记忆" tab of the team instead.
+- **Start-up reports that the port is in use.** A platform is already running, or another program uses the port. Use `LINKEE_ADMIN_PORT` to pick another one.
+
+<a id="contributing"></a>
+
+## Contributing
+
+- **Issues and proposals**: submit them through [GitHub Issues](https://github.com/TongmingLAIC/LinkeeMemAdmin/issues).
+- **Code and documentation**: the process and conventions follow LinkeeMem; see [CONTRIBUTING.md](https://github.com/TongmingLAIC/LinkeeMem/blob/master/CONTRIBUTING.md) and [AGENTS.md](https://github.com/TongmingLAIC/LinkeeMem/blob/master/AGENTS.md) in the LinkeeMem repository. Branch from the latest `master`, name the branch `<type>/<short-description>`, and submit through a pull request. Update both READMEs when behaviour changes.
+- **Check before submitting**: run the three commands under [Development and tests](#development).
+- **Data and secrets**: keep `data/`, `.env`, keys and tokens out of the repository. Public documentation contains general instructions and sanitised examples only.
+- **Security reports**: write to lierlu@tlaic.ac.cn, and never post keys or private data in a public issue or pull request.
+
+GitHub is the project's platform for contribution and review; [Gitee](https://gitee.com/tlaic/LinkeeMemAdmin) provides a mirror that may lag behind.
+
+<a id="contributors"></a>
+
+## Contributors
+
+<!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
+[![All Contributors](https://img.shields.io/badge/all_contributors-3-orange.svg?style=flat-square)](#contributors)
+<!-- ALL-CONTRIBUTORS-BADGE:END -->
+
+LinkeeMemAdmin follows the [All Contributors specification](https://allcontributors.org/en/project/specification/requirements/) and recognizes contributions of every type and size. Thanks to everyone who has developed, tested and maintained the project. To add or correct a credit, [open an issue](https://github.com/TongmingLAIC/LinkeeMemAdmin/issues); maintainers update [.all-contributorsrc](.all-contributorsrc) and regenerate the table in both READMEs.
+
+<!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->
+<!-- prettier-ignore-start -->
+<!-- markdownlint-disable -->
+<table>
+  <tbody>
+    <tr>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/TongmingLAIC/LinkeeMemAdmin/commits/master/?author=near500"><img src="https://avatars.githubusercontent.com/u/154773143?v=4&size=80" width="80px" height="80px" alt="near500"/><br /><sub><b>near500</b></sub></a><br /><a href="https://github.com/TongmingLAIC/LinkeeMemAdmin/commits/master/?author=near500" title="Code">💻</a> <a href="https://github.com/TongmingLAIC/LinkeeMemAdmin/commits/master/?author=near500" title="Tests">⚠️</a> <a href="https://github.com/TongmingLAIC/LinkeeMemAdmin/commits/master/?author=near500" title="Documentation">📖</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/TongmingLAIC/LinkeeMemAdmin/commits/master/?author=tcmdxc430-rgb"><img src="https://avatars.githubusercontent.com/u/253627334?v=4&size=80" width="80px" height="80px" alt="tcmdxc430-rgb"/><br /><sub><b>tcmdxc430-rgb</b></sub></a><br /><a href="https://github.com/TongmingLAIC/LinkeeMemAdmin/commits/master/?author=tcmdxc430-rgb" title="Code">💻</a> <a href="https://github.com/TongmingLAIC/LinkeeMemAdmin/commits/master/?author=tcmdxc430-rgb" title="Design">🎨</a> <a href="https://github.com/TongmingLAIC/LinkeeMemAdmin/commits/master/?author=tcmdxc430-rgb" title="Tests">⚠️</a> <a href="https://github.com/TongmingLAIC/LinkeeMemAdmin/commits/master/?author=tcmdxc430-rgb" title="Documentation">📖</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/Cosica"><img src="https://avatars.githubusercontent.com/u/63365345?v=4&size=80" width="80px" height="80px" alt="Hanbo Zuo"/><br /><sub><b>Hanbo Zuo</b></sub></a><br /><a href="https://github.com/Cosica" title="Infrastructure (Hosting, Build-Tools, etc)">🚇</a> <a href="https://github.com/Cosica" title="Documentation">📖</a></td>
+    </tr>
+  </tbody>
+</table>
+
+<!-- markdownlint-restore -->
+<!-- prettier-ignore-end -->
+
+<!-- ALL-CONTRIBUTORS-LIST:END -->
+
+### AI development collaboration
+
+AI programming assistants took part in the development and documentation of LinkeeMemAdmin, including Cursor, ZCode and Claude, which is credited as `Co-Authored-By` in the commit history. Submitters and maintainers remain responsible for reviewing, validating and accepting the resulting changes.
+
+<a id="licensing"></a>
+
+## Licensing
+
+**LinkeeMemAdmin is not currently released under an open-source license.** For use, integration and commercial licensing, write to lierlu@tlaic.ac.cn; team management is an enterprise add-on of LinkeeMem.
+
+The LinkeeMem engine itself is licensed under Apache-2.0; see `LICENSE` and `LICENSING.md` in the [LinkeeMem repository](https://github.com/TongmingLAIC/LinkeeMem).
+
+<a id="acknowledgements"></a>
+
+## Acknowledgements
+
+LinkeeMemAdmin builds on the following open-source projects. The project thanks their authors, maintainers and communities. Each dependency keeps its own license.
+
+| Project | Use in LinkeeMemAdmin |
+| --- | --- |
+| [LinkeeMem](https://github.com/TongmingLAIC/LinkeeMem) | The memory engine. The platform works through its `/admin` and `/mcp` endpoints. |
+| [React](https://react.dev/), [Ant Design](https://ant.design/), [TanStack Query](https://tanstack.com/query), [React Router](https://reactrouter.com/), [Motion](https://motion.dev/), [Lucide](https://lucide.dev/) | Console interface, data fetching, routing, animation and icons |
+| [Vite](https://vite.dev/), [TypeScript](https://www.typescriptlang.org/), [Vitest](https://vitest.dev/) | Console build, type checking and tests |
+| [cryptography](https://cryptography.io/) | RSA key pair generation and RS256 signing |
+
+<a id="about"></a>
+
+## About us
+
+**[Tongming Lake Center](https://tlaic.ac.cn/)** (北京通明湖信息技术应用创新中心) is a nonprofit research institution working on shared infrastructure for agent frameworks and an open operating-system ecosystem.
+
+**[Linkee OS](https://linkee.tlaic.ac.cn/)** is an open-source agent operating-system framework led by the center, exploring infrastructure and software for collaboration among people, computing systems and connected things. LinkeeMem is the memory component of Linkee OS, and LinkeeMemAdmin is its admin platform, giving agents and collaborative workspaces memory that is isolated and governed per person and per team.
+
+The project welcomes collaboration with researchers, developers, operating-system vendors and users. Project discussions and contributions take place on [GitHub](https://github.com/TongmingLAIC/LinkeeMemAdmin). Institutional and ecosystem information is available from [Tongming Lake Center](https://tlaic.ac.cn/) and the [Linkee OS ecosystem portal](https://linkee.tlaic.ac.cn/).
