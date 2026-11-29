@@ -307,9 +307,9 @@ AI programming assistants took part in the development and documentation of Link
 
 ## Licensing
 
-**LinkeeMemAdmin is not currently released under an open-source license.** For use, integration and commercial licensing, write to lierlu@tlaic.ac.cn; team management is an enterprise add-on of LinkeeMem.
+**LinkeeMemAdmin is released under the Apache License 2.0**; the full text is in `LICENSE`. You may use, modify and distribute it, including in commercial and closed-source products, provided that you include a copy of the license, keep the notices, state your changes, and leave third-party code under its own license. The license does not grant the use of the project's name or trademarks. For use, integration and commercial licensing, write to lierlu@tlaic.ac.cn; team management is an enterprise add-on of LinkeeMem.
 
-The LinkeeMem engine itself is licensed under Apache-2.0; see `LICENSE` and `LICENSING.md` in the [LinkeeMem repository](https://github.com/TongmingLAIC/LinkeeMem).
+The terms follow the [LinkeeMem repository](https://github.com/TongmingLAIC/LinkeeMem), which is also Apache-2.0; its `LICENSE` and `LICENSING.md` explain them in detail.
 
 <a id="acknowledgements"></a>
 

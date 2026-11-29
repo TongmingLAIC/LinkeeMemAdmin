@@ -307,9 +307,9 @@ LinkeeMemAdmin 的开发与文档工作有 AI 编程助手参与，包括 Cursor
 
 ## 许可与商业授权
 
-**LinkeeMemAdmin 目前没有附带开源许可证，代码未以开源方式授权。** 使用、集成和商务授权事宜请联系 lierlu@tlaic.ac.cn。团队管理是 LinkeeMem 的企业增强。
+**LinkeeMemAdmin 以 Apache-2.0 授权**，全文见 `LICENSE`。允许商业使用、修改和分发（含闭源），条件是附上协议副本、保留声明、说明改动，第三方代码保留原许可。协议不授予项目名称和商标的使用权。使用、集成和商务授权事宜请联系 lierlu@tlaic.ac.cn。团队管理是 LinkeeMem 的企业增强。
 
-LinkeeMem 引擎本身以 Apache-2.0 授权，条款见 [LinkeeMem 仓库](https://github.com/TongmingLAIC/LinkeeMem) 中的 `LICENSE` 和 `LICENSING.md`。
+授权条款与 [LinkeeMem 仓库](https://github.com/TongmingLAIC/LinkeeMem) 保持一致，那边也是 Apache-2.0，`LICENSE` 和 `LICENSING.md` 里有详细说明。
 
 <a id="acknowledgements"></a>
 
