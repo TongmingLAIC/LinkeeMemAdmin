@@ -2,14 +2,19 @@
 
 export type Role = "member" | "admin" | "team_bot" | "ingestor";
 
+/** personal：引擎只有启动时那一个库，大家共用一把令牌。enterprise：引擎按团队分库，接口里一直叫这个名字，页面上写“团队模式”。 */
+export type EngineMode = "personal" | "enterprise";
+
 export interface EngineStatus {
   url: string; hasToken: boolean; ok: boolean; message?: string; grants?: number; revoked?: number; reconciled?: boolean;
-  mode?: "personal" | "enterprise"; profile?: string;
+  mode?: EngineMode; profile?: string;
 }
 
 export interface WorkspaceSummary {
   name: string; title: string; created_at: number;
   members: number; clients: number; activeTokens: number; grants: number;
+  /** 这个团队库里的记忆总数；记忆服务上读不到时是 null。 */
+  memories?: number | null;
 }
 
 export interface AuditEntry { operator: string; action: string; detail: string; created_at: number }
@@ -52,11 +57,16 @@ export interface Created { jti: string; token: string; exp: number }
 
 export type Layer = "team" | "member";
 
-/** 记忆服务管理接口列出的一条记忆。createdAt 是 Unix 秒（可能带小数）。 */
+/** 记忆服务管理接口列出的一条记忆。createdAt 是 Unix 秒（可能带小数），occurredAt 是 ISO 时间。 */
 export interface MemoryItem {
   id: string; kind: string; layer: Layer; person: string; agent: string; status: string;
   recordStatus?: string; supersedes?: string; excerpt?: string; content?: string; createdAt: number;
-  recallCount?: number; lastRecalledAt?: number | string;
+  recallCount?: number; lastRecalledAt?: number | string; occurredAt?: string; updatedAt?: number;
+}
+
+/** 点开一条后的全文（/admin/memory）。replacedBy 是后来替代了它的那一条。 */
+export interface MemoryDetail extends MemoryItem {
+  content: string; scope: string; replacedBy?: string; hasVector?: boolean;
 }
 
 /** 召回结果里的一条。createdAt / occurredAt 是 ISO 时间。 */
@@ -66,3 +76,69 @@ export interface RecallHit {
 }
 
 export interface RecallColumn { person: string; display_name: string; role: Role; results?: RecallHit[]; error?: string }
+
+/* ---- 记忆的七个类型 ---- */
+
+export const KINDS: ReadonlyArray<readonly [string, string]> = [
+  ["fact", "事实"], ["preference", "偏好"], ["decision", "决定"], ["workflow", "流程"],
+  ["summary", "总结"], ["experience", "经验"], ["skill", "技能"],
+];
+export const KIND_COLOR: Record<string, string> = {
+  fact: "blue", preference: "gold", decision: "purple", workflow: "cyan", summary: "geekblue", experience: "volcano", skill: "green",
+};
+export function kindLabel(kind: string) {
+  return (KINDS.find(([key]) => key === kind) || [kind, kind])[1];
+}
+
+/* ---- 只读汇总（记忆服务的 /admin，经管理平台转出来） ---- */
+
+export interface PersonCount { person: string; count: number }
+export interface DayCount { day: string; count: number }
+
+/** 一个库的记忆统计。 */
+export interface MemoryOverview {
+  workspace: string;
+  memories: {
+    total: number; active: number; archived: number;
+    byKind: Record<string, number>; byLayer: Record<string, number>; byPerson: PersonCount[]; byDay: DayCount[];
+    recalled: { never: number; calls: number }; vectors: { built: number; total: number };
+  };
+  experiences: { pending: number; approved: number; rejected: number; [key: string]: number };
+  counts: { shortcuts: number; kbDocuments: number; kbChunks: number | null; tables: number; graphNodes: number; graphEdges: number; skills: number };
+}
+
+export interface ShortcutItem { id: string; description: string; scene: string; tags: string[]; createdAt?: number; updatedAt?: number }
+export interface ShortcutsView { workspace: string; scope: "team" | "shared"; items: ShortcutItem[] }
+
+export interface KbDocument { path: string; kind: string; size: number; ext: string }
+export interface KbView {
+  workspace: string; available: boolean; reason: string; provider: string;
+  documentCount: number; fileCount?: number; byKind: Record<string, number>; documents: KbDocument[];
+  chunks: number | null; indexedDocuments: number | null;
+}
+
+export interface DbColumn { name: string; type: string; nullable: boolean; primary: boolean }
+export interface DbTable { name: string; columns: DbColumn[]; rows: number | null }
+export interface DbView { workspace: string; available: boolean; reason: string; tableCount: number; tables: DbTable[] }
+
+export interface GraphNode { id: string; label: string; type: string; props: Record<string, string> }
+export interface GraphEdge { source: string; target: string; relation: string; weight: number; direction: "in" | "out" }
+export interface GraphView {
+  workspace: string; nodes: number; edges: number; nodeTypes: Record<string, number>; relations: Record<string, number>;
+  entities: GraphNode[]; around: { center: GraphNode; nodes: GraphNode[]; edges: GraphEdge[] } | null; missing: string;
+}
+
+export interface SkillItem { name: string; description: string; keywords: string[]; version: string; source: "builtin" | "profile" }
+export interface SkillsView { workspace: string; items: SkillItem[] }
+
+export interface DreamView {
+  enabled: boolean; configured: boolean; idleSeconds: number; accumulateRounds: number; accumulateMaxChars: number;
+  intervalSeconds: number; pendingSessions: number; pendingMaterials: number; lastRunAt: number | null; running: boolean;
+}
+export interface EvolutionView {
+  experiences: string; shortcuts: number; llmConfigured: boolean; modelMode: "configured" | "agent"; lastModelError: string | null;
+  capabilities: { skills: boolean; shortcuts: boolean }; accumulateRounds: number; historyThreshold: number; dream: DreamView;
+}
+
+/** 跨团队的成员和他自己的个人记忆数。personal 为 null 表示记忆服务上读不到，和 0 条区分开。 */
+export interface Person { workspace: string; workspaceTitle: string; person: string; displayName: string; role: Role; personal: number | null }

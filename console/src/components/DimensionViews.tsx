@@ -1,0 +1,280 @@
+import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Alert, App, Button, Collapse, Descriptions, Empty, Input, InputNumber, Segmented, Space, Statistic, Switch, Table, Tag, Typography } from "antd";
+import { ApiError, send } from "../api/client";
+import type { DbView, DreamView, EvolutionView, GraphView, KbView, ShortcutsView, SkillsView } from "../api/types";
+import { errorText, formatTime, LoadError, Mono, useAdmin, useSession } from "./common";
+
+const SECTIONS = [["kb", "知识库"], ["db", "数据表"], ["graph", "图谱"], ["shortcuts", "常用语与沉淀"], ["skills", "技能"]];
+const PROVIDERS: Record<string, string> = { keyword: "关键词", chroma: "向量（Chroma）", lancedb: "向量（LanceDB）" };
+const FILE_KINDS: Record<string, string> = { docs: "资料", chunks: "分块", triplets: "三元组", tables: "数据", images: "图片" };
+type GraphAround = NonNullable<GraphView["around"]>;
+
+function fmtSize(bytes: number) {
+  if (bytes < 0) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1048576).toFixed(1)} MB`;
+}
+
+/** 一个维度读不到时的提示。记忆服务版本旧（接口返回 404）和管理平台连不上它，说法不一样。 */
+function Problem({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
+  if (!error) return null;
+  if (error instanceof ApiError && error.status === 409) {
+    return <Alert type="warning" showIcon message={error.message} style={{ margin: "12px 16px" }} />;
+  }
+  return <div style={{ margin: "12px 16px" }}><LoadError error={error} onRetry={onRetry} /></div>;
+}
+
+/** 一个库里除了记忆正文以外的几样东西。base 是 /api/workspaces/<团队> 或 /api/personal。 */
+export function DimensionViews({ base }: { base: string }) {
+  const [section, setSection] = useState("kb");
+  return <div className="dimension-views">
+    <div className="panel-toolbar"><Segmented value={section} onChange={setSection} options={SECTIONS.map(([value, label]) => ({ value, label }))} /></div>
+    {section === "kb" ? <KbSection base={base} /> : null}
+    {section === "db" ? <DbSection base={base} /> : null}
+    {section === "graph" ? <GraphSection base={base} /> : null}
+    {section === "shortcuts" ? <ShortcutsSection base={base} /> : null}
+    {section === "skills" ? <SkillsSection base={base} /> : null}
+  </div>;
+}
+
+function KbSection({ base }: { base: string }) {
+  const view = useAdmin<KbView>(`view-kb-${base}`, `${base}/view/kb`, { retry: false });
+  const data = view.data;
+  const files = data ? [...data.documents].sort((a, b) => a.path.localeCompare(b.path)) : [];
+  return <>
+    <Problem error={view.error} onRetry={() => void view.refetch()} />
+    {data && <>
+      <div className="view-stats">
+        <Statistic title="文档" value={data.documentCount} />
+        <Statistic title="分块" value={data.chunks ?? "—"} />
+        <Statistic title="索引" value={PROVIDERS[data.provider] || "未建索引"} />
+      </div>
+      {data.reason ? <Alert type={data.available ? "info" : "warning"} showIcon message={data.reason} style={{ margin: "0 16px 12px" }} /> : null}
+      <Table<KbView["documents"][number]> rowKey="path" size="small" pagination={files.length > 20 ? { pageSize: 20, hideOnSinglePage: true } : false}
+        dataSource={files} locale={{ emptyText: <Empty description="资料目录里还没有文件" /> }}
+        columns={[
+          { title: "类别", dataIndex: "kind", width: 90, render: (kind: string) => <Tag bordered={false}>{FILE_KINDS[kind] || kind}</Tag> },
+          { title: "路径", dataIndex: "path", render: (path: string) => <Mono>{path}</Mono> },
+          { title: "大小", dataIndex: "size", width: 100, align: "right", render: (size: number) => fmtSize(size) },
+        ]} />
+    </>}
+  </>;
+}
+
+function DbSection({ base }: { base: string }) {
+  const view = useAdmin<DbView>(`view-db-${base}`, `${base}/view/db`, { retry: false });
+  const data = view.data;
+  return <>
+    <Problem error={view.error} onRetry={() => void view.refetch()} />
+    {data && !data.available ? <Alert type="warning" showIcon message={data.reason} style={{ margin: 16 }} /> : null}
+    {data && data.available && !data.tables.length ? <Empty description={data.reason || "还没有数据表"} style={{ padding: 24 }} /> : null}
+    {data && data.tables.length > 0 && <>
+      <div className="view-stats">
+        <Statistic title="表" value={data.tableCount} />
+        <Statistic title="列" value={data.tables.reduce((sum, item) => sum + item.columns.length, 0)} />
+        <Statistic title="行" value={data.tables.reduce((sum, item) => sum + (item.rows || 0), 0)} />
+      </div>
+      <Collapse className="table-list" items={data.tables.map(item => ({
+        key: item.name,
+        label: <Space><Mono>{item.name}</Mono><Typography.Text type="secondary">{item.rows === null ? "行数读不到" : `${item.rows} 行`}</Typography.Text></Space>,
+        children: <Table<DbView["tables"][number]["columns"][number]> rowKey="name" size="small" pagination={false} dataSource={item.columns}
+          columns={[
+            { title: "列", dataIndex: "name", render: (name: string) => <Mono>{name}</Mono> },
+            { title: "类型", dataIndex: "type", width: 140, render: (type: string) => type || "—" },
+            { title: "可空", dataIndex: "nullable", width: 80, render: (nullable: boolean) => nullable ? "是" : "否" },
+            { title: "主键", dataIndex: "primary", width: 80, render: (primary: boolean) => primary ? "是" : "" },
+          ]} />,
+      }))} />
+    </>}
+  </>;
+}
+
+function GraphSection({ base }: { base: string }) {
+  const [query, setQuery] = useState({ q: "", entity: "" });
+  const search = new URLSearchParams();
+  if (query.q) search.set("q", query.q);
+  if (query.entity) search.set("entity", query.entity);
+  const view = useAdmin<GraphView>(`view-graph-${base}`, `${base}/view/graph?${search.toString()}`, { retry: false });
+  const data = view.data;
+  return <>
+    <Problem error={view.error} onRetry={() => void view.refetch()} />
+    {data && <>
+      <div className="view-stats">
+        <Statistic title="节点" value={data.nodes} />
+        <Statistic title="关系" value={data.edges} />
+        <Statistic title="实体类型" value={Object.keys(data.nodeTypes).length} />
+        <Statistic title="关系类型" value={Object.keys(data.relations).length} />
+      </div>
+      <div className="panel-toolbar">
+        <Input.Search size="small" allowClear placeholder="按名称或标识搜实体" style={{ width: 240 }} onSearch={value => setQuery({ q: value.trim(), entity: "" })} />
+        {query.entity ? <Button size="small" onClick={() => setQuery({ q: query.q, entity: "" })}>清除选中</Button> : null}
+        <span className="spacer" />
+        <Typography.Text type="secondary">类型：</Typography.Text>
+        {Object.entries(data.nodeTypes).map(([name, count]) => <Tag key={name} bordered={false}>{name} {count}</Tag>)}
+        <Typography.Text type="secondary">关系：</Typography.Text>
+        {Object.entries(data.relations).map(([name, count]) => <Tag key={name} bordered={false}>{name} {count}</Tag>)}
+      </div>
+      {data.missing ? <Alert type="warning" showIcon message={`没有找到标识为 ${data.missing} 的实体`} style={{ margin: "0 16px 12px" }} /> : null}
+      {data.entities.length > 0 ? <ul className="memory-list">{data.entities.map(entity => (
+        <li key={entity.id} onClick={() => setQuery({ q: query.q, entity: entity.id })}>
+          <span className="memory-tags"><Tag bordered={false}>{entity.label}</Tag><Tag bordered={false}>{entity.type}</Tag></span>
+          <span className="memory-text"><Mono>{entity.id}</Mono></span>
+          <span className="memory-when">看邻居</span>
+        </li>
+      ))}</ul> : null}
+      {!data.entities.length && !data.around ? <Empty description={query.q ? "没有匹配的实体" : "搜一个实体，看它连着什么"} style={{ padding: 24 }} /> : null}
+      {data.around ? <div className="graph-pane">
+        <Typography.Title level={5} style={{ margin: "0 16px" }}>{data.around.center.label} 的邻居 <Typography.Text type="secondary">{data.around.edges.length} 条关系</Typography.Text></Typography.Title>
+        <NeighborGraph around={data.around} />
+        <Table<GraphAround["edges"][number]> rowKey={(_, index) => String(index)} size="small" pagination={false}
+          dataSource={data.around.edges}
+          columns={[
+            { title: "方向", dataIndex: "direction", width: 90, render: (direction: string) => direction === "out" ? "指出去" : "指进来" },
+            { title: "关系", dataIndex: "relation", width: 160 },
+            { title: "对方", render: (_, edge) => edge.source === data.around!.center.id ? edge.target : edge.source },
+            { title: "权重", dataIndex: "weight", width: 80 },
+          ]} />
+      </div> : null}
+    </>}
+  </>;
+}
+
+/** 选中实体在中间，邻居围成一圈；前 16 个在里圈，其余在外圈。 */
+function NeighborGraph({ around }: { around: GraphAround }) {
+  const width = 640, height = 300, cx = width / 2, cy = height / 2;
+  const nodes = around.nodes.slice(0, 32);
+  const spot = (index: number): [number, number] => {
+    const inner = index < 16;
+    const count = inner ? Math.min(nodes.length, 16) : nodes.length - 16;
+    const offset = inner ? index : index - 16;
+    const radius = inner ? 98 : 138;
+    const angle = (2 * Math.PI * offset) / count - Math.PI / 2;
+    return [cx + radius * Math.cos(angle), cy + radius * Math.sin(angle)];
+  };
+  const places = new Map(nodes.map((node, index) => [node.id, spot(index)] as const));
+  const center = around.center.id;
+  const other = (edge: { source: string; target: string }) => edge.source === center ? edge.target : edge.source;
+  const edges = around.edges.filter(edge => places.has(other(edge)));
+  return <svg className="neighbor-graph" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${around.center.label} 的邻居`}>
+    {edges.map((edge, index) => {
+      const [x, y] = places.get(other(edge))!;
+      return <g key={index}>
+        <line x1={cx} y1={cy} x2={x} y2={y} />
+        <text className="is-label" x={(cx + x) / 2} y={(cy + y) / 2 - 4} textAnchor="middle">{edge.relation}</text>
+      </g>;
+    })}
+    {nodes.map(node => {
+      const [x, y] = places.get(node.id)!;
+      return <g key={node.id}>
+        <circle cx={x} cy={y} r={7} />
+        <text x={x} y={y + 20} textAnchor="middle">{node.label.length > 12 ? `${node.label.slice(0, 11)}…` : node.label}</text>
+      </g>;
+    })}
+    <circle className="is-center" cx={cx} cy={cy} r={11} />
+    <text x={cx} y={cy - 17} textAnchor="middle">{around.center.label}</text>
+  </svg>;
+}
+
+function ShortcutsSection({ base }: { base: string }) {
+  const view = useAdmin<ShortcutsView>(`view-shortcuts-${base}`, `${base}/view/shortcuts`, { retry: false });
+  const data = view.data;
+  return <>
+    <Problem error={view.error} onRetry={() => void view.refetch()} />
+    {data && <Collapse className="table-list" defaultActiveKey={["dream", "shortcuts"]} items={[
+      {
+        key: "dream", label: "经验沉淀",
+        children: <DreamSection base={base} />,
+      },
+      {
+        key: "shortcuts",
+        label: <Space>常用语<Typography.Text type="secondary">{data.items.length} 条</Typography.Text></Space>,
+        children: data.items.length ? <ul className="memory-list">{data.items.map(item => (
+          <li key={item.id}>
+            <span className="memory-text">{item.description}{item.scene ? ` · ${item.scene}` : ""}</span>
+            <span className="memory-when">{item.tags.map(tag => <Tag key={tag} bordered={false}>{tag}</Tag>)}更新于 {formatTime(item.updatedAt)}</span>
+          </li>
+        ))}</ul> : <Empty description="还没有常用语" style={{ padding: 24 }} />,
+      },
+    ]} />}
+    {data && data.scope === "team" ? <Typography.Paragraph type="secondary" style={{ margin: "4px 16px 12px" }}>
+      团队模式下常用语按团队打标签，所有团队存在同一个库里；这里只列当前团队的。沉淀时机是记忆服务整个进程的设置，对所有团队生效。
+    </Typography.Paragraph> : null}
+  </>;
+}
+
+type DreamValues = Pick<DreamView, "enabled" | "idleSeconds" | "accumulateRounds" | "accumulateMaxChars" | "intervalSeconds">;
+type DreamNumber = Exclude<keyof DreamValues, "enabled">;
+const DREAM_FIELDS: [DreamNumber, string, number][] = [
+  ["idleSeconds", "空闲多少秒后开始", 0], ["accumulateRounds", "攒够几轮对话", 1],
+  ["accumulateMaxChars", "单次最多处理多少字", 1], ["intervalSeconds", "两次之间间隔多少秒", 1],
+];
+const pick = (dream: DreamView): DreamValues => ({
+  enabled: dream.enabled, idleSeconds: dream.idleSeconds, accumulateRounds: dream.accumulateRounds,
+  accumulateMaxChars: dream.accumulateMaxChars, intervalSeconds: dream.intervalSeconds,
+});
+
+function DreamSection({ base }: { base: string }) {
+  const { message } = App.useApp();
+  const client = useQueryClient(), account = useSession()?.user.username;
+  const dream = useAdmin<DreamView>(`view-dream-${base}`, `${base}/view/dream`, { retry: false });
+  const evolution = useAdmin<EvolutionView>(`view-evolution-${base}`, `${base}/view/evolution`, { retry: false });
+  const [values, setValues] = useState<DreamValues | null>(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { if (dream.data) setValues(pick(dream.data)); }, [dream.data]);
+  const data = dream.data;
+  const save = async () => {
+    if (!values) return;
+    setSaving(true);
+    try {
+      await send("POST", `${base}/view/dream`, values);
+      message.success("沉淀时机已保存");
+      void client.invalidateQueries({ queryKey: [account] });
+    } catch (cause) {
+      message.error(errorText(cause, "保存失败"));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return <>
+    <Problem error={dream.error} onRetry={() => void dream.refetch()} />
+    {data && <>
+      <Descriptions size="small" column={3}>
+        <Descriptions.Item label="状态">{data.enabled ? "开启" : "关闭"}</Descriptions.Item>
+        <Descriptions.Item label="后台">{data.running ? "正在沉淀" : "空闲"}</Descriptions.Item>
+        <Descriptions.Item label="上次运行">{data.lastRunAt ? formatTime(data.lastRunAt / 1000) : "还没运行过"}</Descriptions.Item>
+        <Descriptions.Item label="排队会话">{data.pendingSessions}</Descriptions.Item>
+        <Descriptions.Item label="排队素材">{data.pendingMaterials}</Descriptions.Item>
+        <Descriptions.Item label="生成方式">{evolution.data?.modelMode === "configured" ? "服务自己请求模型" : "交回当前智能体的模型作答"}</Descriptions.Item>
+      </Descriptions>
+      {evolution.data?.lastModelError ? <Alert type="warning" showIcon message={String(evolution.data.lastModelError).slice(0, 300)} style={{ marginBottom: 12 }} /> : null}
+      {values ? <Space wrap className="dream-form">
+        <Switch checked={values.enabled} onChange={enabled => setValues({ ...values, enabled })} checkedChildren="空闲后自动沉淀" unCheckedChildren="关闭自动沉淀" />
+        {DREAM_FIELDS.map(([key, label, min]) => <label key={key} className="field">{label}
+          <InputNumber min={min} precision={0} value={values[key]} onChange={value => setValues({ ...values, [key]: Number(value ?? min) })} />
+        </label>)}
+        <Button type="primary" loading={saving} onClick={() => void save()}>保存沉淀时机</Button>
+        <Typography.Text type="secondary">这是记忆服务整个进程的设置，对所有库生效。</Typography.Text>
+      </Space> : null}
+    </>}
+  </>;
+}
+
+function SkillsSection({ base }: { base: string }) {
+  const view = useAdmin<SkillsView>(`view-skills-${base}`, `${base}/view/skills`, { retry: false });
+  const data = view.data;
+  const items = data ? [...data.items].sort((a, b) => a.name.localeCompare(b.name)) : [];
+  return <>
+    <Problem error={view.error} onRetry={() => void view.refetch()} />
+    {data ? <Table<SkillsView["items"][number]> rowKey="name" size="small" pagination={false} dataSource={items}
+      locale={{ emptyText: <Empty description="还没有技能" /> }}
+      columns={[
+        { title: "技能", dataIndex: "name", width: 200, render: (name: string, item) => <Space><Mono>{name}</Mono><Tag bordered={false} color={item.source === "profile" ? "purple" : "default"}>{item.source === "profile" ? "库内" : "内置"}</Tag></Space> },
+        { title: "说明", dataIndex: "description" },
+        { title: "关键词", dataIndex: "keywords", width: 260, render: (keywords: string[]) => keywords.join("、") },
+        { title: "版本", dataIndex: "version", width: 90 },
+      ]} /> : null}
+    {data ? <Typography.Paragraph type="secondary" style={{ margin: "4px 16px 12px" }}>库里的技能会覆盖同名的内置技能。</Typography.Paragraph> : null}
+  </>;
+}

@@ -3,8 +3,10 @@ import { Button, Drawer, Dropdown, Layout, Menu, type MenuProps } from "antd";
 import { ChevronRight, Database, LogOut, Menu as MenuIcon, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { signOut, type Session } from "../api/client";
+import type { Overview } from "../api/types";
 import { ErrorBoundary } from "../components/ErrorBoundary";
-import { findNav, navigation } from "../navigation";
+import { useAdmin } from "../components/common";
+import { findNav, navigationFor } from "../navigation";
 
 const COLLAPSED_KEY = "linkee.admin.sider";
 const NARROW = "(max-width: 767.98px)";
@@ -38,6 +40,10 @@ export function AppLayout({ session, children }: { session: Session; children: R
   const [collapsed, setCollapsed] = useState(initialCollapsed);
   const [drawer, setDrawer] = useState(false);
   const [scrolled, setScrolled] = useState(false);
+  // 侧栏跟着记忆服务的模式走。这里和总览页用的是同一个查询，不会多发请求。
+  const overview = useAdmin<Overview>("overview", "/api/overview", { retry: false });
+  const mode = overview.data?.engine?.ok ? overview.data.engine.mode : undefined;
+  // 面包屑按全部入口找，菜单只亮当前模式下有的那一项。
   const current = findNav(location.pathname);
 
   useEffect(() => {
@@ -48,7 +54,7 @@ export function AppLayout({ session, children }: { session: Session; children: R
   useEffect(() => { try { localStorage.setItem(COLLAPSED_KEY, collapsed ? "1" : "0"); } catch { /* 可选 */ } }, [collapsed]);
   useEffect(() => setDrawer(false), [location.pathname]);
 
-  const items: MenuProps["items"] = navigation.map(group => {
+  const items: MenuProps["items"] = navigationFor(mode).map(group => {
     const entries = group.items.map(item => ({ key: item.path, icon: <item.icon size={16} strokeWidth={1.8} />, label: item.label }));
     return group.label ? { type: "group" as const, key: group.key, label: group.label, children: entries } : { type: "group" as const, key: group.key, children: entries };
   });

@@ -2,21 +2,38 @@ import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Alert, App, Button, Drawer, Empty, Form, Input, Modal, Popconfirm, Result, Select, Space, Table, Tabs, Tag, Tooltip, Typography } from "antd";
 import { ArrowRight, KeyRound, Plus, RefreshCw } from "lucide-react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ApiError, send } from "../api/client";
 import type { Client, Experience, IssuedToken, Member, Role, WorkspaceDetail } from "../api/types";
 import { errorText, formatTime, LoadError, Mono, Page, PageHeader, relativeTime, RoleTag, roleOptions, StatRow, TokenStateTag, tokenState, untilTime, useAdmin, useSession } from "../components/common";
 import { IssueTokenModal } from "../components/TokenModals";
-import { MemoryTab } from "./MemoryTab";
+import { DimensionViews } from "../components/DimensionViews";
+import { MemberMemoryTab, TeamMemoryTab } from "./MemoryTab";
 
-type TabKey = "memory" | "members" | "clients" | "tokens" | "grants" | "experiences";
+type TabKey = "team-memory" | "member-memory" | "resources" | "members" | "clients" | "tokens" | "grants" | "experiences";
+const TABS: TabKey[] = ["team-memory", "member-memory", "resources", "members", "clients", "tokens", "grants", "experiences"];
 
 export function WorkspaceDetailPage() {
   const name = useParams().name!;
   const navigate = useNavigate();
   const base = `/api/workspaces/${encodeURIComponent(name)}`;
   const detail = useAdmin<WorkspaceDetail>("workspace", base, { retry: false });
-  const [tab, setTab] = useState<TabKey>("memory");
+  // 当前标签和选中的成员记在地址栏里：「成员记忆」页可以把人直接带到某个团队的某个成员。
+  const [params, setParams] = useSearchParams();
+  const requested = params.get("tab") as TabKey | null;
+  const tab: TabKey = requested && TABS.includes(requested) ? requested : "team-memory";
+  const person = params.get("person") ?? "";
+  const setTab = (next: TabKey) => {
+    const query = new URLSearchParams(params);
+    query.set("tab", next);
+    if (next !== "member-memory") query.delete("person");
+    setParams(query, { replace: true });
+  };
+  const pickPerson = (next: string) => {
+    const query = new URLSearchParams(params);
+    if (next) query.set("person", next); else query.delete("person");
+    setParams(query, { replace: true });
+  };
   const [issuing, setIssuing] = useState<Client>();
   const data = detail.data;
 
@@ -26,6 +43,7 @@ export function WorkspaceDetailPage() {
   }
   const now = Date.now() / 1000;
   const live = (data?.tokens ?? []).filter(token => !token.revoked_at && token.exp > now);
+  const needMembers = <Empty style={{ padding: 32 }} description={<span>先添加成员，再演练团队共享和个人记忆。<a onClick={() => setTab("members")}>去添加成员</a></span>} />;
 
   return <Page>
     <PageHeader title={<span className="workspace-title">{data?.title ?? name}<span className="mono">{name}</span></span>}
@@ -39,9 +57,11 @@ export function WorkspaceDetailPage() {
     ]} />
     <div className="panel">
       <Tabs className="panel-tabs" activeKey={tab} onChange={key => setTab(key as TabKey)} items={[
-        { key: "memory", label: "记忆", children: data?.members.length
-          ? <MemoryTab base={base} members={data.members} active={tab === "memory"} />
-          : <Empty style={{ padding: 32 }} description={<span>先添加成员，再演练团队共享和个人记忆。<a onClick={() => setTab("members")}>去添加成员</a></span>} /> },
+        { key: "team-memory", label: "团队记忆", children: data?.members.length
+          ? <TeamMemoryTab base={base} members={data.members} active={tab === "team-memory"} /> : needMembers },
+        { key: "member-memory", label: "成员记忆", children: data?.members.length
+          ? <MemberMemoryTab base={base} members={data.members} active={tab === "member-memory"} person={person} onPick={pickPerson} /> : needMembers },
+        { key: "resources", label: "资料", children: <DimensionViews base={base} /> },
         { key: "members", label: `成员 ${data ? data.members.length : ""}`, children: <MembersTab base={base} data={data} loading={detail.isLoading} /> },
         { key: "clients", label: `接入端 ${data ? data.clients.length : ""}`, children: <ClientsTab base={base} data={data} loading={detail.isLoading} onIssue={setIssuing} /> },
         { key: "tokens", label: `令牌 ${data ? data.tokens.length : ""}`, children: <TokensTab base={base} data={data} loading={detail.isLoading} onGoClients={() => setTab("clients")} /> },
