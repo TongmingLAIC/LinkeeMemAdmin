@@ -12,6 +12,10 @@ class EngineError(Exception):
     pass
 
 
+class EngineNotFound(EngineError):
+    """记忆服务上没有这个接口：多半是它的版本比平台旧。"""
+
+
 class EngineClient:
     def __init__(self, base_url: str, admin_token: str) -> None:
         self.base_url = base_url.rstrip("/")
@@ -66,7 +70,11 @@ class EngineClient:
         person: str = "",
         layer: str = "",
         state: str = "active",
+        since: float | None = None,
+        until: float | None = None,
+        sort: str = "",
     ) -> list[dict[str, Any]]:
+        """库里的记忆。since、until 按创建时间（Unix 秒）筛；sort 取 created、updated、recall。"""
         params: dict[str, str] = {"workspace": workspace, "limit": str(int(limit)), "state": state or "active"}
         if query:
             params["q"] = query
@@ -76,9 +84,23 @@ class EngineClient:
             params["person"] = person
         if layer:
             params["layer"] = layer
+        if since is not None:
+            params["since"] = str(since)
+        if until is not None:
+            params["until"] = str(until)
+        if sort:
+            params["sort"] = sort
         payload = self._send("GET", "/admin/memories?" + urlencode(params))
         items = payload.get("items")
         return items if isinstance(items, list) else []
+
+    def view(self, workspace: str, dimension: str, **filters: str) -> dict[str, Any]:
+        """只读汇总接口。dimension 是 /admin 下的一个名字：overview、shortcuts、kb、db、graph、skills、evolution、dream。"""
+        params = {"workspace": workspace, **{key: value for key, value in filters.items() if value}}
+        return self._send("GET", f"/admin/{quote(dimension)}?{urlencode(params)}")
+
+    def set_dream(self, updates: dict[str, Any]) -> dict[str, Any]:
+        return self._send("POST", "/admin/dream", updates)
 
     def memory(self, workspace: str, item_id: str) -> dict[str, Any]:
         return self._send("GET", f"/admin/memory?workspace={quote(workspace)}&id={quote(item_id)}")
@@ -157,7 +179,8 @@ class EngineClient:
                 raw = response.read()
         except HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
-            raise EngineError(f"记忆服务返回 {exc.code}：{detail[:200]}") from exc
+            error = EngineNotFound if exc.code == 404 else EngineError
+            raise error(f"记忆服务返回 {exc.code}：{detail[:200]}") from exc
         except URLError as exc:
             raise EngineError(f"连不上记忆服务：{exc.reason}") from exc
         if not raw:

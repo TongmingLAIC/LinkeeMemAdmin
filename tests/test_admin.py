@@ -9,7 +9,7 @@ import unittest
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -17,10 +17,13 @@ from linkee_admin.app import AdminApp
 from linkee_admin.store import Store
 from linkee_admin.tokens import verify_rs256
 
+TOKEN = "admin-token-0123456789"
+VIEWS = ("overview", "shortcuts", "kb", "db", "graph", "skills", "evolution", "dream")
+
 
 class EngineHandler(BaseHTTPRequestHandler):
     def _auth(self) -> bool:
-        if self.headers.get("Authorization") != "Bearer admin-token-0123456789":
+        if self.headers.get("Authorization") != f"Bearer {TOKEN}":
             self._json({"error": "unauthorized"}, 401)
             return False
         return True
@@ -39,6 +42,26 @@ class EngineHandler(BaseHTTPRequestHandler):
                 self._json({"error": "not found"}, 404)
                 return
             self._json({"grants": getattr(self.server, "policy_grants", []), "revoked": getattr(self.server, "policy_revoked", [])})
+            return
+        if path.startswith("/admin/") and path.rsplit("/", 1)[1] in VIEWS:
+            # 只读汇总接口。old=True 模拟版本较旧、还没有这些接口的记忆服务。
+            if getattr(self.server, "old", False):
+                self._json({"error": "not found"}, 404)
+                return
+            query = parse_qs(parsed.query)
+            workspace = query.get("workspace", [""])[0]
+            name = path.rsplit("/", 1)[1]
+            if name == "overview":
+                self._json(
+                    {
+                        "workspace": workspace,
+                        "memories": {"total": 3, "active": 3, "archived": 0, "byPerson": getattr(self.server, "people", {}).get(workspace, [])},
+                        "experiences": {"pending": 1, "approved": 0, "rejected": 0},
+                        "counts": {"shortcuts": 1, "kbDocuments": 2, "kbChunks": 5, "tables": 1, "graphNodes": 4, "graphEdges": 3, "skills": 6},
+                    }
+                )
+                return
+            self._json({"dimension": name, "workspace": workspace, "q": query.get("q", [""])[0], "entity": query.get("entity", [""])[0]})
             return
         if path == "/admin/memories":
             self._json({"items": [{"id": "m-1", "layer": "team", "person": "admin", "excerpt": "周会在周一", "recordStatus": "active"}]})
@@ -192,6 +215,8 @@ class ApiFlowTests(unittest.TestCase):
         self.engine = ThreadingHTTPServer(("127.0.0.1", 0), EngineHandler)
         self.engine.calls = []
         self.engine.mcp_calls = []
+        self.engine.people = {}
+        self.engine.old = False
         self.engine_thread = threading.Thread(target=self.engine.serve_forever, daemon=True)
         self.engine_thread.start()
         self.tmp = tempfile_dir()
@@ -376,11 +401,84 @@ class ApiFlowTests(unittest.TestCase):
     def test_engine_errors_become_502(self):
         _status, body = self.call("POST", "/api/setup", {"username": "admin", "password": "password-1"})
         self.token = body["token"]
-        self.call("PUT", "/api/settings", {"engineUrl": "http://127.0.0.1:1", "adminToken": "admin-token-0123456789"})
+        self.call("PUT", "/api/settings", {"engineUrl": "http://127.0.0.1:1", "adminToken": TOKEN})
         self.call("POST", "/api/workspaces", {"name": "alpha"})
         status, body = self.call("GET", "/api/workspaces/alpha/experiences")
         self.assertEqual(status, 502)
         self.assertIn("连不上记忆服务", body["detail"])
+
+    def signIn(self) -> None:
+        _status, body = self.call("POST", "/api/setup", {"username": "admin", "password": "password-1"})
+        self.token = body["token"]
+        self.call("PUT", "/api/settings", {"engineUrl": f"http://127.0.0.1:{self.engine.server_address[1]}", "adminToken": TOKEN})
+
+    def test_views_are_proxied_for_teams_and_for_the_personal_library(self):
+        self.signIn()
+        self.call("POST", "/api/workspaces", {"name": "alpha"})
+        for dimension in VIEWS:
+            status, view = self.call("GET", f"/api/workspaces/alpha/view/{dimension}")
+            self.assertEqual(status, 200, dimension)
+            self.assertEqual(view["workspace"], "alpha", dimension)
+        self.assertEqual(self.call("GET", "/api/workspaces/alpha/view/overview")[1]["counts"]["tables"], 1)
+        # 团队列表和总览里带着每个团队库的记忆数。
+        self.assertEqual(self.call("GET", "/api/workspaces")[1]["items"][0]["memories"], 3)
+        self.assertEqual(self.call("GET", "/api/overview")[1]["workspaces"][0]["memories"], 3)
+        status, graph = self.call("GET", "/api/workspaces/alpha/view/graph?q=%E5%BC%A0&entity=e1")
+        self.assertEqual((graph["dimension"], graph["q"], graph["entity"]), ("graph", "张", "e1"))
+        self.assertEqual(self.call("GET", "/api/workspaces/alpha/view/nope")[0], 404)
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/view/overview")[0], 404)
+        self.assertEqual(self.call("GET", "/api/workspaces/nope/view/overview")[0], 404)
+        self.assertEqual(self.call("GET", "/api/personal/view/overview")[0], 400)
+
+        self.engine.mode = "personal"
+        self.call("PUT", "/api/settings", {"engineUrl": f"http://127.0.0.1:{self.engine.server_address[1]}", "adminToken": TOKEN})
+        status, knowledge = self.call("GET", "/api/personal/view/kb")
+        self.assertEqual((status, knowledge["workspace"]), (200, "shared"))
+        self.assertEqual(self.call("GET", "/api/personal/view/nope")[0], 404)
+        self.assertEqual(self.call("GET", "/api/workspaces/alpha/view/kb")[0], 200)
+        # 沉淀时机是进程级的设置，个人模式也能改，同样记进操作记录。
+        self.engine.calls.clear()
+        self.assertEqual(self.call("POST", "/api/personal/view/dream", {"idleSeconds": 30})[0], 200)
+        self.assertEqual(self.engine.calls[-1], ("/admin/dream", {"idleSeconds": 30}))
+        self.assertEqual(self.store.recent_audit(1)[0]["action"], "修改沉淀时机")
+
+    def test_an_older_engine_is_reported_as_such(self):
+        self.signIn()
+        self.call("POST", "/api/workspaces", {"name": "alpha"})
+        self.call("POST", "/api/workspaces/alpha/members", {"person": "zhangsan"})
+        self.engine.old = True
+        status, body = self.call("GET", "/api/workspaces/alpha/view/overview")
+        self.assertEqual(status, 409)
+        self.assertIn("版本较旧", body["detail"])
+        # 老接口照常，别的页面不受影响；成员的个人记忆条数读不到时留空，不当成 0。
+        self.assertEqual(self.call("GET", "/api/workspaces/alpha/memories")[0], 200)
+        self.assertEqual(self.call("GET", "/api/people")[1]["items"], [{"workspace": "alpha", "workspaceTitle": "alpha", "person": "zhangsan", "displayName": "zhangsan", "role": "member", "personal": None}])
+
+    def test_people_list_members_with_their_personal_memory_counts(self):
+        self.signIn()
+        self.engine.people = {"alpha": [{"person": "zhangsan", "count": 2}, {"person": "lisi", "count": 1}]}
+        for name, title, people in (("alpha", "产品组", (("zhangsan", "张三"), ("lisi", "李四"))), ("beta", "算法组", (("wangwu", "王五"),))):
+            self.call("POST", "/api/workspaces", {"name": name, "title": title})
+            for person, display in people:
+                self.call("POST", "/api/workspaces/{name}/members".format(name=name), {"person": person, "display_name": display})
+        status, listed = self.call("GET", "/api/people")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            [(item["workspace"], item["displayName"], item["personal"]) for item in listed["items"]],
+            [("alpha", "李四", 1), ("alpha", "张三", 2), ("beta", "王五", 0)],
+        )
+        self.assertEqual(listed["items"][0]["workspaceTitle"], "产品组")
+
+    def test_dream_timing_is_audited_and_unknown_keys_are_dropped(self):
+        self.signIn()
+        self.call("POST", "/api/workspaces", {"name": "alpha"})
+        status, changed = self.call("POST", "/api/workspaces/alpha/view/dream", {"idleSeconds": 120, "enabled": True, "workspace": "x"})
+        self.assertEqual(status, 200)
+        self.assertTrue(changed["ok"])
+        self.assertEqual(self.engine.calls[-1], ("/admin/dream", {"idleSeconds": 120, "enabled": True}))
+        self.assertEqual(self.store.recent_audit(1)[0]["action"], "修改沉淀时机")
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/view/dream", {"workspace": "x"})[0], 400)
+        self.assertEqual(self.call("GET", "/api/workspaces/alpha/view/dream")[1]["dimension"], "dream")
 
     def test_console_files_and_spa_fallback(self):
         def get(path: str) -> tuple[int, str, str]:

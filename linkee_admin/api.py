@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote
 
-from linkee_admin.engine import EngineError
+from linkee_admin.engine import EngineError, EngineNotFound
 from linkee_admin.store import ROLES
 
 if TYPE_CHECKING:
@@ -22,6 +22,10 @@ if TYPE_CHECKING:
 MAX_BODY = 512 * 1024
 TEAM_ACTOR = "@team"
 WORKSPACE_ROUTE = re.compile(r"^/api/workspaces/([^/]+)(?:/(.*))?$")
+# 记忆服务 /admin 下的只读汇总接口，页面按维度取数。
+VIEWS = ("overview", "shortcuts", "kb", "db", "graph", "skills", "evolution", "dream")
+DREAM_KEYS = ("enabled", "idleSeconds", "accumulateRounds", "accumulateMaxChars", "intervalSeconds")
+TOO_OLD = "记忆服务的版本较旧，没有这个接口。更新 LinkeeMem 后重试"
 
 
 class ApiError(Exception):
@@ -38,6 +42,9 @@ def handle(handler: "Handler", method: str, path: str, query: str) -> None:
         status, payload = _route(handler, method, path, parse_qs(query), body)
     except ApiError as exc:
         status, payload = exc.status, {"detail": exc.detail}
+    except EngineNotFound:
+        # 记忆服务上没有这个接口。说清楚是版本问题，不把它当成连接故障。
+        status, payload = 409, {"detail": TOO_OLD}
     except EngineError as exc:
         status, payload = 502, {"detail": str(exc)}
     except sqlite3.IntegrityError:
@@ -86,6 +93,10 @@ def _route(handler: "Handler", method: str, path: str, query: dict[str, list[str
         return 200, {"items": _personal_memories(handler, query)}
     if path.startswith("/api/personal/memories/") and method in {"GET", "PUT", "POST", "DELETE"}:
         return _personal_memory_route(handler, operator, method, path.removeprefix("/api/personal/memories/"), body)
+    if path.startswith("/api/personal/view/"):
+        return _personal_view(handler, operator, method, path.removeprefix("/api/personal/view/"), query, body)
+    if path == "/api/people" and method == "GET":
+        return 200, _people(handler)
     if path == "/api/audit" and method == "GET":
         limit = _int((query.get("limit") or ["100"])[0], "条数", 1, 500)
         return 200, {"items": store.recent_audit(limit)}
@@ -215,6 +226,9 @@ def _workspace_route(
                 person=_query_text(query, "person"),
                 layer=_query_text(query, "layer"),
                 state=_query_text(query, "state") or "active",
+                since=_number(query, "since"),
+                until=_number(query, "until"),
+                sort=_query_text(query, "sort"),
             )
         }
     if len(parts) == 2 and parts[0] == "memories" and method == "GET":
@@ -312,6 +326,12 @@ def _workspace_route(
         app.engine().reject_experience(name, parts[1])
         store.audit(operator, "驳回经验", f"{name}/{parts[1]}")
         return 200, {"ok": True}
+    # 这个团队的各种维度：记忆统计、常用语、知识库、数据表、图谱、技能、沉淀。
+    if parts[:1] == ["view"]:
+        if parts[1:] == ["dream"] and method == "POST":
+            return _set_dream(handler, operator, body)
+        if len(parts) == 2 and method == "GET":
+            return 200, _view(handler, name, parts[1], query)
     raise ApiError(404, "没有这个接口")
 
 
@@ -365,32 +385,34 @@ def _engine_status(handler: "Handler") -> dict[str, Any]:
     }
 
 
-def _personal_memories(handler: "Handler", query: dict[str, list[str]]) -> list[dict[str, Any]]:
+def _personal_library(handler: "Handler") -> str:
+    """个人模式下那个唯一的库。引擎没连通，或者运行在团队模式时，直接报错。"""
     status = _engine_status(handler)
     if not status.get("ok"):
         raise EngineError(str(status.get("message") or "连不上记忆服务"))
     if status.get("mode") != "personal":
-        raise ApiError(400, "当前记忆服务是企业模式，请到团队页管理记忆")
-    profile = str(status.get("profile") or "shared")
+        raise ApiError(400, "当前记忆服务是团队模式，请到团队里管理记忆")
+    return str(status.get("profile") or "shared")
+
+
+def _personal_memories(handler: "Handler", query: dict[str, list[str]]) -> list[dict[str, Any]]:
     limit = _int((query.get("limit") or ["200"])[0], "条数", 1, 1000)
     return handler.server.app.engine().memories(
-        profile,
+        _personal_library(handler),
         limit,
         query=_query_text(query, "q"),
         kind=_query_text(query, "kind"),
         person=_query_text(query, "person"),
         layer=_query_text(query, "layer"),
         state=_query_text(query, "state") or "active",
+        since=_number(query, "since"),
+        until=_number(query, "until"),
+        sort=_query_text(query, "sort"),
     )
 
 
 def _personal_memory_route(handler: "Handler", operator: str, method: str, rest: str, body: dict[str, Any]) -> tuple[int, Any]:
-    status = _engine_status(handler)
-    if not status.get("ok"):
-        raise EngineError(str(status.get("message") or "连不上记忆服务"))
-    if status.get("mode") != "personal":
-        raise ApiError(400, "当前记忆服务是企业模式，请到团队页管理记忆")
-    profile = str(status.get("profile") or "shared")
+    profile = _personal_library(handler)
     parts = [unquote(part) for part in rest.split("/") if part]
     store = handler.server.app.store
     if len(parts) == 1 and method == "GET":
@@ -409,6 +431,60 @@ def _personal_memory_route(handler: "Handler", operator: str, method: str, rest:
         store.audit(operator, "归档个人记忆" if record_status == "archived" else "恢复个人记忆", parts[0])
         return 200, updated
     raise ApiError(404, "没有这个接口")
+
+
+def _personal_view(handler: "Handler", operator: str, method: str, rest: str, query: dict[str, list[str]], body: dict[str, Any]) -> tuple[int, Any]:
+    """个人模式的库也有常用语、知识库、数据表、图谱和技能，和团队页用的是同一组接口。"""
+    profile = _personal_library(handler)
+    parts = [unquote(part) for part in rest.split("/") if part]
+    if parts == ["dream"] and method == "POST":
+        return _set_dream(handler, operator, body)
+    if len(parts) == 1 and method == "GET":
+        return 200, _view(handler, profile, parts[0], query)
+    raise ApiError(404, "没有这个接口")
+
+
+def _view(handler: "Handler", workspace: str, dimension: str, query: dict[str, list[str]]) -> dict[str, Any]:
+    if dimension not in VIEWS:
+        raise ApiError(404, "没有这个维度")
+    return handler.server.app.engine().view(
+        workspace,
+        dimension,
+        q=_query_text(query, "q"),
+        entity=_query_text(query, "entity"),
+    )
+
+
+def _set_dream(handler: "Handler", operator: str, body: dict[str, Any]) -> tuple[int, Any]:
+    """沉淀时机是记忆服务整个进程的设置，对所有库生效。"""
+    updates = {key: body[key] for key in DREAM_KEYS if key in body}
+    if not updates:
+        raise ApiError(400, "没有可修改的沉淀时机")
+    configured = handler.server.app.engine().set_dream(updates)
+    handler.server.app.store.audit(operator, "修改沉淀时机", ", ".join(f"{key}={value}" for key, value in updates.items())[:300])
+    return 200, configured
+
+
+def _people(handler: "Handler") -> dict[str, Any]:
+    """所有团队的成员，带上各自个人记忆的条数。"""
+    app = handler.server.app
+    workspaces = app.store.workspaces()
+    items = []
+    for workspace, overview in zip(workspaces, _library_overviews(app, workspaces)):
+        counts = {str(item.get("person")): int(item.get("count") or 0) for item in ((overview or {}).get("memories") or {}).get("byPerson") or []}
+        for member in app.store.members(workspace["name"]):
+            items.append(
+                {
+                    "workspace": workspace["name"],
+                    "workspaceTitle": workspace["title"],
+                    "person": member["person"],
+                    "displayName": member["display_name"],
+                    "role": member["role"],
+                    # None 表示读不到，和 0 条区分开。
+                    "personal": None if overview is None else counts.get(member["person"], 0),
+                }
+            )
+    return {"items": items}
 
 
 def _settings(handler: "Handler") -> dict[str, Any]:
@@ -447,11 +523,38 @@ def _save_settings(handler: "Handler", operator: str, body: dict[str, Any]) -> d
     return _settings(handler)
 
 
+def _library_overviews(app: Any, workspaces: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
+    """按团队并行问记忆服务每个库的统计。哪个团队读不到（版本旧、库出问题）就是 None，不影响别的团队。"""
+    if not workspaces:
+        return []
+
+    def one(workspace: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            return app.engine().view(workspace["name"], "overview")
+        except EngineError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=min(8, len(workspaces))) as pool:
+        return list(pool.map(one, workspaces))
+
+
+def _memory_total(overview: dict[str, Any] | None) -> int | None:
+    if not overview:
+        return None
+    try:
+        return int((overview.get("memories") or {}).get("total") or 0)
+    except (TypeError, ValueError):
+        return None
+
+
 def _workspace_summaries(handler: "Handler") -> list[dict[str, Any]]:
-    store = handler.server.app.store
+    app = handler.server.app
+    store = app.store
     now = time.time()
+    workspaces = store.workspaces()
+    overviews = _library_overviews(app, workspaces)
     items = []
-    for workspace in store.workspaces():
+    for workspace, overview in zip(workspaces, overviews):
         name = workspace["name"]
         tokens = store.issued(name)
         items.append(
@@ -461,6 +564,7 @@ def _workspace_summaries(handler: "Handler") -> list[dict[str, Any]]:
                 "clients": len(store.clients(name)),
                 "activeTokens": sum(1 for row in tokens if not row["revoked_at"] and row["exp"] > now),
                 "grants": len(store.grants(name)),
+                "memories": _memory_total(overview),
             }
         )
     return items
@@ -587,6 +691,17 @@ def _member_in(store: Any, workspace: str, member_id: int) -> dict[str, Any]:
 
 def _query_text(query: dict[str, list[str]], key: str) -> str:
     return str((query.get(key) or [""])[0]).strip()
+
+
+def _number(query: dict[str, list[str]], key: str) -> float | None:
+    """查询串里的一个时间戳；没传就是 None，传了但不是数字就报错。"""
+    raw = _query_text(query, key)
+    if not raw:
+        return None
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise ApiError(400, f"{key} 要是数字") from exc
 
 
 def _token_row(row: dict[str, Any]) -> dict[str, Any]:
