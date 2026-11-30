@@ -1,61 +1,80 @@
 import { useState } from "react";
-import { Alert, Button, Empty, Input, Result, Segmented, Tag, Typography } from "antd";
+import { Alert, Button, Result, Space, Tag, Typography } from "antd";
 import { RefreshCw } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import type { MemoryItem, Overview } from "../api/types";
-import { errorText, LoadError, Mono, Page, PageHeader, relativeTime, useAdmin } from "../components/common";
-import { LayerTag, MemoryDrawer } from "./MemoryTab";
+import type { MemoryItem, MemoryOverview, Overview } from "../api/types";
+import { errorText, LoadError, Page, PageHeader, StatRow, useAdmin } from "../components/common";
+import { DimensionViews } from "../components/DimensionViews";
+import { ByDayBars, countLabel, emptyFilters, FacetBar, KindStrip, MemoryList, memoryQuery, ShareBar, type MemoryFilters } from "../components/MemoryFacets";
+import { MemoryDrawer } from "./MemoryTab";
 
-const seconds = (value: number | string | undefined) =>
-  typeof value === "number" ? value : value ? Date.parse(value) / 1000 : undefined;
-
+/** 个人模式的记忆库：引擎只有这一个库。团队模式下没有这种库，这里把人引到团队和成员记忆去。 */
 export function PersonalMemoryPage() {
   const navigate = useNavigate();
   const overview = useAdmin<Overview>("overview", "/api/overview", { retry: false });
   const engine = overview.data?.engine;
-  const personal = engine?.ok && engine.mode === "personal";
-
-  const [state, setState] = useState<"active" | "archived">("active");
-  const [draftQuery, setDraftQuery] = useState(""), [appliedQuery, setAppliedQuery] = useState("");
-  const [openId, setOpenId] = useState<string>();
-  const params = new URLSearchParams({ state });
-  if (appliedQuery) params.set("q", appliedQuery);
-  const memories = useAdmin<{ items: MemoryItem[] }>("personal-memories", `/api/personal/memories?${params}`, {
-    enabled: !!personal, retry: false,
-  });
-  const rows = memories.data?.items ?? [];
-
+  const personal = !!engine?.ok && engine.mode === "personal";
   return <Page>
-    <PageHeader title="个人记忆库" description="记忆服务没有配置团队公钥时，用共享令牌就能在这里查看、修改、归档或彻底删除记忆。" />
+    <PageHeader title="记忆库" description="记忆服务没有配置团队公钥时，它只有这一个库，大家共用一把令牌。在这里查看、修改、归档、恢复或彻底删除库里的记忆。" />
     <LoadError error={overview.error} onRetry={() => void overview.refetch()} />
     {engine && !engine.ok && <div className="panel"><Result status="warning" title="还没有连通记忆服务"
       subTitle={engine.message || "先填写记忆服务地址和共享令牌（LINKEE_MCP_TOKEN）。"}
       extra={<Button type="primary" onClick={() => navigate("/connection")}>去填写连接</Button>} /></div>}
-    {engine?.ok && engine.mode !== "personal" && <div className="panel"><Result status="info" title="当前记忆服务运行在团队模式"
-      subTitle="已经配置了公钥，记忆按团队隔离，请进入具体团队查看。"
-      extra={<Button type="primary" onClick={() => navigate("/workspaces")}>打开团队列表</Button>} /></div>}
-    {personal && <div className="panel"><div className="memory-tab">
-      <div className="memory-list-head" style={{ borderTop: 0, paddingTop: 0 }}>
-        <h3>库 <Mono>{engine.profile ?? "shared"}</Mono></h3>
-        <Typography.Text type="secondary">当前 {rows.length} 条。点开可以改正文、归档、恢复或彻底删除。</Typography.Text>
-        <span className="spacer" />
-        <Input.Search size="small" value={draftQuery} placeholder="搜索正文" allowClear style={{ width: 200 }}
-          onChange={event => { setDraftQuery(event.target.value); if (!event.target.value) setAppliedQuery(""); }}
-          onSearch={value => setAppliedQuery(value.trim())} />
-        <Segmented<"active" | "archived"> size="small" value={state} onChange={setState}
-          options={[{ value: "active", label: "有效" }, { value: "archived", label: "已归档" }]} />
-        <Button size="small" icon={<RefreshCw size={13} />} loading={memories.isFetching} onClick={() => void memories.refetch()}>刷新</Button>
-      </div>
-      {memories.error ? <Alert type="error" showIcon message={errorText(memories.error, "读取失败")} />
-        : rows.length ? <ul className="memory-list">{rows.map(item => <li key={item.id} onClick={() => setOpenId(item.id)}>
-          <LayerTag layer={item.layer} person={item.layer === "member" ? item.person : undefined} />
-          <span className="memory-text">{item.excerpt}
-            {item.supersedes ? ` · 替代 ${item.supersedes.slice(0, 8)}` : ""}
-            {item.recallCount ? ` · 召回 ${item.recallCount} 次` : ""}</span>
-          <span><Tag bordered={false}>{item.kind}</Tag><time>{relativeTime(seconds(item.createdAt))}</time></span>
-        </li>)}</ul>
-          : <Empty description={memories.isLoading ? "加载中…" : appliedQuery ? "没有匹配的记忆" : state === "archived" ? "没有已归档的记忆" : "库里还没有记忆"} />}
-      <MemoryDrawer base="/api/personal" itemId={openId} onClose={() => setOpenId(undefined)} allowHardDelete />
-    </div></div>}
+    {engine?.ok && engine.mode !== "personal" && <div className="panel"><Result status="info" title="当前记忆服务是团队模式"
+      subTitle="记忆按团队分库，个人记忆是团队里每个成员自己的一层：本人、被授权跨人阅读的成员和团队管理员能看。"
+      extra={<Space>
+        <Button type="primary" onClick={() => navigate("/workspaces")}>打开团队列表</Button>
+        <Button onClick={() => navigate("/people")}>按成员查看个人记忆</Button>
+      </Space>} /></div>}
+    {personal && <LibraryBody profile={engine.profile ?? "shared"} />}
   </Page>;
+}
+
+function LibraryBody({ profile }: { profile: string }) {
+  const [filters, setFilters] = useState<MemoryFilters>(emptyFilters);
+  const [openId, setOpenId] = useState<string>();
+  const base = "/api/personal";
+  const stats = useAdmin<MemoryOverview>("view-overview-personal", `${base}/view/overview`, { retry: false });
+  const list = useAdmin<{ items: MemoryItem[] }>("personal-memories", `${base}/memories?${memoryQuery(filters)}`, { retry: false });
+  const rows = list.data?.items ?? [];
+  const memory = stats.data?.memories;
+  const patch = (part: Partial<MemoryFilters>) => setFilters({ ...filters, ...part });
+  return <>
+    <LoadError error={stats.error} onRetry={() => void stats.refetch()} />
+    <StatRow loading={!stats.data} stats={[
+      { label: `库 ${profile} 的记忆`, value: memory?.total ?? 0, hint: memory ? `有效 ${memory.active} · 归档 ${memory.archived}` : undefined, gradient: true },
+      { label: "团队共享", value: memory?.byLayer.team ?? 0, hint: "管理员写入，全员可召回" },
+      { label: "个人记忆", value: memory?.byLayer.member ?? 0, hint: "记在成员自己名下" },
+      { label: "从未召回", value: memory?.recalled.never ?? 0, hint: `累计召回 ${memory?.recalled.calls ?? 0} 次` },
+    ]} />
+    {memory && <div className="split">
+      <div className="panel">
+        <div className="panel-head"><div><h3>按类型</h3><p>点一种类型就按它筛选下面的记忆</p></div></div>
+        <div className="panel-body"><KindStrip byKind={memory.byKind} active={filters.kind} onPick={kind => patch({ kind })} /></div>
+      </div>
+      <div className="panel">
+        <div className="panel-head"><div><h3>近 30 天写入</h3><p>深色的是今天</p></div></div>
+        <div className="panel-body"><ByDayBars byDay={memory.byDay} /><ShareBar label="已建向量的有效记忆" value={memory.vectors.built} total={memory.vectors.total} /></div>
+      </div>
+    </div>}
+    {memory && memory.byPerson.length > 0 && <div className="panel">
+      <div className="panel-head"><div><h3>按成员</h3><p>个人层的记忆数，点一个成员就只看他的</p></div></div>
+      <div className="panel-body kind-strip">{memory.byPerson.slice(0, 30).map(person => (
+        <Tag.CheckableTag key={person.person} checked={filters.person === person.person} className="kind-chip" onChange={() => patch({ person: filters.person === person.person ? "" : person.person })}>
+          {person.person}<b>{person.count}</b>
+        </Tag.CheckableTag>))}</div>
+    </div>}
+    <div className="panel">
+      <div className="memory-list-head">
+        <h3>库里的记忆</h3>
+        <span className="spacer" />
+        {list.data ? <Typography.Text type="secondary">{countLabel(rows, 500)}</Typography.Text> : null}
+        <Button size="small" icon={<RefreshCw size={13} />} loading={list.isFetching} onClick={() => void list.refetch()}>刷新</Button>
+      </div>
+      <div className="facet-bar-wrap"><FacetBar filters={filters} onChange={patch} people={memory?.byPerson.map(item => item.person) ?? []} /></div>
+      {list.error ? <Alert type="error" showIcon message={errorText(list.error, "读取失败")} /> : <MemoryList items={rows} onOpen={setOpenId} empty="库里还没有记忆" />}
+    </div>
+    <div className="panel"><DimensionViews base={base} /></div>
+    <MemoryDrawer base={base} itemId={openId} onClose={() => setOpenId(undefined)} onOpen={setOpenId} allowHardDelete />
+  </>;
 }

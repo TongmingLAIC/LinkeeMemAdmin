@@ -18,11 +18,11 @@
 
 **LinkeeMemAdmin is the admin platform for [LinkeeMem](https://github.com/TongmingLAIC/LinkeeMem), the memory component of Linkee OS. It registers teams, members and clients, issues access tokens, and records token revocations, cross-person grants and experience decisions on the memory service.** It runs as a separate process and exposes no MCP tools. Memory content stays in LinkeeMem; the platform manages it through LinkeeMem's `/admin` API.
 
-- **Without a team public key, the platform is not needed.** LinkeeMem is then a plain MCP server: local stdio or cloud HTTP with one shared token.
+- **Without a team public key, the platform is not needed.** LinkeeMem is then a plain MCP server: local stdio or cloud HTTP with one shared token, and it comes with a built-in page for looking at the library.
 - **Team management is an enterprise add-on.** When memories must be isolated per person and per team, give LinkeeMem the platform's public key. From then on the LinkeeMem HTTP endpoint accepts only tokens issued by the platform; local stdio does not go through this check.
 - **The platform stores no memory content.** Its database holds the platform account, teams, members, clients, issued tokens, cross-person grants and the audit log.
 - **Changes to people are closed out.** Removing a member revokes the member's unexpired tokens, deletes the member's clients and drops grants involving the member. Changing a role or deleting a client revokes the corresponding tokens.
-- **Personal memories can be managed too.** When LinkeeMem has no team public key, connect with the shared token to view, edit, archive or permanently delete the memories of that library in the personal library page.
+- **Personal mode can be managed too.** When LinkeeMem has no team public key, connect with the shared token to view, edit, archive or permanently delete the memories of that library in the library page.
 
 <a id="architecture"></a>
 
@@ -43,7 +43,8 @@
     tokens.py  RS256 signing with the key pair in data/keys/
     engine.py  HTTP client to LinkeeMem
     |
-    +-- /admin/*   bearer <admin token>        status, policy, revocations, grants, memories, experiences
+    +-- /admin/*   bearer <admin token>        status, policy, revocations, grants, memories, experiences,
+    |                                         overview, shortcuts, kb, db, graph, skills, dream (read-only summaries)
     +-- /mcp       short-lived token minted    memory_save and memory_recall for the playground
     v
  LinkeeMem              memories stay here
@@ -57,7 +58,7 @@
 | Storage | `linkee_admin/store.py` | One SQLite file with the account, teams, members, clients, issued tokens, cross-person grants and the audit log. Passwords are salted and stored with PBKDF2-HMAC-SHA256. |
 | Engine link | `linkee_admin/engine.py` | Calls the `/admin` API of LinkeeMem; the playground calls `/mcp` with a temporary 5-minute token. |
 
-The console interface is currently available in Chinese only. Memory management, experience review and the personal library depend on the matching routes under LinkeeMem `/admin`; use the current version on the LinkeeMem `master` branch.
+The console interface is currently available in Chinese only. Memory management, experience review, member memories and the resources tab depend on the matching routes under LinkeeMem `/admin`; use the current version on the LinkeeMem `master` branch. The statistics by type, person and time, and the knowledge base, tables, graph, shortcuts and skills under resources, need a LinkeeMem that has the read-only summary routes; with an older version those places ask for an update and the rest keeps working.
 
 <a id="features"></a>
 
@@ -71,10 +72,12 @@ The console interface is currently available in Chinese only. Memory management,
 | Clients and tokens | Register a client for a member (for example cursor or codex), then issue a token for it, valid for 1 to 720 hours. A token is shown once, and the platform keeps no token text. Tokens of all teams can be listed, filtered and revoked in one place. |
 | Offboarding and changes | Removing a member revokes the member's unexpired tokens, deletes the clients and drops grants involving the member. Changing a role or deleting a client revokes the corresponding tokens. |
 | Cross-person reading | By default a member sees team memories and the member's own personal memories. Grant a member access to another person's personal memories when needed. |
-| Team memory management | Search by text, filter by active or archived and by team or personal; view the full text, edit, archive and restore. |
-| Memory playground | Write one memory as the team or as a member, then recall with the same question for up to 6 members side by side to compare what each of them gets. |
+| Team memories | The shared layer of a team: write one memory as the team, then recall for up to 6 members side by side to compare what each of them gets. Filter the list by type, write time and text; view the full text, edit, archive and restore. |
+| Member memories | Each member's own personal layer. Switch between members on the left of the team page. The member memories page lists every member across teams with the number of personal memories, and a row leads straight to that member in that team. |
+| Resources | What a library holds besides memory text: knowledge base documents and chunks, the columns and row counts of tables, the entities and relations of the graph (search an entity, see its neighbours drawn), shortcuts with the sedimentation timing, and skills. |
 | Pending experiences | Open the full text of an experience generated by LinkeeMem, edit it, then approve or reject it. |
-| Personal library | When LinkeeMem has no team public key: view, edit, archive, restore and permanently delete the memories of that library. |
+| Library | When LinkeeMem has no team public key, the platform connects to its single library: the distribution by type, person and the last 30 days, filters by type, layer, person, state and time, view, edit, archive, restore and permanently delete, plus the same resources tab. |
+| Sidebar follows the mode | Personal mode keeps only the library and the system pages; team mode has teams, member memories and tokens, and no separate library page. |
 | Policy reconciliation | When the connection is saved or checked, grants and revocations on LinkeeMem that differ from the platform's records are replaced by the platform's records as a whole. |
 | Audit log | Every change made on the platform is one entry. Search and filter, up to the latest 500 entries. |
 
@@ -122,16 +125,16 @@ Open a new terminal afterwards so that the PATH configured by the installer take
 
 The memory features work through the HTTP endpoint of LinkeeMem. Start the LinkeeMem HTTP service first, then open "记忆服务连接" (connection) in the console sidebar, enter its address and token, save and click "检测连接" (check connection). The address defaults to `http://127.0.0.1:8765`.
 
-LinkeeMem runs in two ways, and the pages that work on the platform differ accordingly:
+LinkeeMem runs in two ways. The console calls the one with a team public key "team mode":
 
-| Mode | On the LinkeeMem side | Enter under the connection page | Pages that work |
+| Mode | On the LinkeeMem side | Enter under the connection page | Sidebar and pages |
 | --- | --- | --- | --- |
-| Personal | No team public key; the HTTP endpoint uses the shared token | The shared token `LINKEE_MCP_TOKEN` | The personal library |
-| Enterprise | `LINKEE_AUTH_PUBLIC_KEY_FILE` and `LINKEE_ADMIN_TOKEN` are set | The admin token `LINKEE_ADMIN_TOKEN` | Every page except the personal library |
+| Personal | No team public key; the HTTP endpoint uses the shared token | The shared token `LINKEE_MCP_TOKEN` | Overview, library, connection, audit |
+| Team | `LINKEE_AUTH_PUBLIC_KEY_FILE` and `LINKEE_ADMIN_TOKEN` are set | The admin token `LINKEE_ADMIN_TOKEN` | Overview, teams, member memories, tokens, connection, audit |
 
 Tokens are at least 16 characters. In both modes the value is the token LinkeeMem actually uses; the platform sends it to LinkeeMem's `/admin`.
 
-### Enterprise mode: give LinkeeMem the public key
+### Team mode: give LinkeeMem the public key
 
 At start-up the platform generates an RSA key pair under `data/keys/`; the private key stays on the platform's machine. Set the public key path and the admin token in the environment or the `.env` file of LinkeeMem, then restart its HTTP service:
 
@@ -143,28 +146,31 @@ LINKEE_ADMIN_TOKEN=<at least 16 characters>
 The connection page shows the actual public key path and prepares these two lines for copying.
 
 - From then on `/mcp` on LinkeeMem accepts only tokens issued by the platform; the shared token is no longer used there.
-- `/admin` on LinkeeMem is reserved for the admin platform. Keep both on the same machine or the same private network, and do not expose `/admin` on a public host name.
+- `/admin` on LinkeeMem accepts only the admin token. Keep both on the same machine or the same private network, and do not expose `/admin` on a public host name.
 - Tokens issued by the platform are RS256 JWTs carrying `sub` (person identifier), `ws` (team), `role`, `client` (client name), `jti` (token id) and the expiry time. LinkeeMem verifies the signature with the public key and checks `jti` against its revocations.
 
 ### Personal mode: connect with the shared token
 
-When LinkeeMem has no team public key, enter its shared token `LINKEE_MCP_TOKEN` on the connection page. Once connected, the personal library page shows the memories of the current LinkeeMem library, which can be viewed, edited, archived, restored and permanently deleted. In this mode LinkeeMem offers no teams, cross-person grants or experience review, and the platform is used only to manage the memories of that one library.
+When LinkeeMem has no team public key, enter its shared token `LINKEE_MCP_TOKEN` on the connection page. Once connected, the sidebar keeps only the library, and that page shows the memories of the current LinkeeMem library: the distribution by type, person and the last 30 days, view, edit, archive, restore and permanently delete, with the resources of that library below. In this mode LinkeeMem offers no teams, cross-person grants or experience review, and the platform is used only to manage the memories of that one library.
+
+Personal memory means something different in the two modes, and the pages keep them apart. In personal mode the whole library is yours. In team mode a personal memory is one layer that each member of a team owns; it is shown in the member memories tab of the team and on the member memories page. Opening the old library address in team mode leads to both of these.
 
 <a id="workflow"></a>
 
 ## Workflow
 
-The usual order in enterprise mode:
+The usual order in team mode:
 
 1. **Create a team.** On the "团队" (teams) page. The team identifier is the library name inside LinkeeMem.
 2. **Add members.** Open the team, add members and assign a role. A person identifier is unique within a team, for example an employee ID or pinyin name.
 3. **Register clients and issue tokens.** Register a client for a member (such as cursor or codex), then issue a token for it, valid for 1 to 720 hours, 24 by default. A token is shown once; if it was not copied, revoke it and issue a new one. Hand the token to an agent in the `Authorization: Bearer <token>` header of its MCP configuration, as shown by `integrations/mcp.remote.example.json` in the LinkeeMem repository.
-4. **Rehearse once.** In the team's "记忆" (memory) tab, a write as the team goes into the shared team memories and a write as a member goes into that member's personal memories. Then pick up to 6 members and recall with the same question to compare what each of them sees. The list below marks each memory as team or personal. Rehearsal writes real memories that stay in the team's library.
+4. **Rehearse once.** In the team's "团队记忆" (team memories) tab, write one shared memory as the team. Then pick up to 6 members and recall with the same question to compare what each of them sees. Rehearsal writes real memories that stay in the team's library.
 5. **Grant cross-person reading when needed.** In "跨人阅读", let a member view another person's personal memories.
 6. **Review experiences.** In "待评测经验", open the full text of an experience generated by LinkeeMem. Edit its name, description and body first if needed, then approve or reject it. Once approved, the experience becomes a team memory in LinkeeMem; once rejected, it is archived and leaves the pending list.
-7. **Manage the library.** In the list under the "记忆" tab, search and filter, open a memory to read the full text, edit, archive or restore it. An archived memory is no longer returned by recall and can be restored later.
+7. **Look at the memories.** The "团队记忆" (team memories) tab lists only the shared layer. The "成员记忆" (member memories) tab switches between members on the left and shows each person's own personal memories. Both filter by type, write time and text, and open a memory to read the full text, edit, archive or restore it. An archived memory is no longer returned by recall and can be restored later.
+8. **Look at the resources.** The "资料" (resources) tab holds the knowledge base, tables, graph, shortcuts with the sedimentation timing, and skills of that library. The sedimentation timing is a setting of the whole LinkeeMem process and applies to every team; changing it here is written to the audit log.
 
-The "访问令牌" (tokens) page lists the tokens of all teams, filtered by active, expiring or ended, with revocation. The "操作记录" (audit) page records every change made on the platform.
+The "成员记忆" (member memories) page lists every member across teams with the number of personal memories. The "访问令牌" (tokens) page lists the tokens of all teams, filtered by active, expiring or ended, with revocation. The "操作记录" (audit) page records every change made on the platform.
 
 Roles take effect in LinkeeMem and are checked on every call:
 
@@ -254,9 +260,10 @@ When working on the console, start the platform first, then run `npm run dev` in
 ## FAQ
 
 - **The console says it has not been built yet.** Run `npm ci` (or `npm install`) and `npm run build` in `console/`, then refresh the page. The platform does not need a restart.
-- **"检测连接" (check connection) fails.** Confirm that the LinkeeMem HTTP service is running and reachable, and that the token entered here is exactly the one LinkeeMem uses: `LINKEE_ADMIN_TOKEN` in enterprise mode, `LINKEE_MCP_TOKEN` in personal mode. In enterprise mode also confirm that LinkeeMem has `LINKEE_AUTH_PUBLIC_KEY_FILE` set. Restart LinkeeMem after changing its configuration.
+- **"检测连接" (check connection) fails.** Confirm that the LinkeeMem HTTP service is running and reachable, and that the token entered here is exactly the one LinkeeMem uses: `LINKEE_ADMIN_TOKEN` in team mode, `LINKEE_MCP_TOKEN` in personal mode. In team mode also confirm that LinkeeMem has `LINKEE_AUTH_PUBLIC_KEY_FILE` set. Restart LinkeeMem after changing its configuration.
 - **An agent cannot connect with an issued token.** Confirm that LinkeeMem uses this platform's `data/keys/public.pem`, that the token has neither expired nor been revoked, and that the client's team and member match what was used when issuing.
-- **The personal library says the memory service runs in team mode.** The personal library is unavailable while LinkeeMem has a team public key; manage memories from the "记忆" tab of the team instead.
+- **Resources or member memories say the memory service is too old.** These places and the statistics by type, person and time use read-only summary routes of a newer LinkeeMem. Update LinkeeMem and try again; the other pages are not affected.
+- **There is no library page in team mode.** In team mode a personal memory is one layer that each member of a team owns, so there is no separate library page. Use the member memories tab of the team, or the member memories page in the sidebar.
 - **Start-up reports that the port is in use.** A platform is already running, or another program uses the port. Use `LINKEE_ADMIN_PORT` to pick another one.
 
 <a id="contributing"></a>

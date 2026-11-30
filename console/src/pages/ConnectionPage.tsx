@@ -30,7 +30,7 @@ export function ConnectionPage() {
   const envSnippet = `LINKEE_AUTH_PUBLIC_KEY_FILE=${data?.publicKeyPath ?? "<管理平台>/data/keys/public.pem"}\nLINKEE_ADMIN_TOKEN=<与下面的管理令牌相同，至少 16 个字符>`;
 
   return <Page>
-    <PageHeader title="记忆服务连接" description="纯个人模式直接填 LINKEE_MCP_TOKEN，就能在「个人记忆库」里看库和删记忆；需要按人、按团队隔离时，把公钥配给记忆服务，再填 LINKEE_ADMIN_TOKEN。" />
+    <PageHeader title="记忆服务连接" description="个人模式直接填 LINKEE_MCP_TOKEN，就能在「记忆库」里查看和删除记忆；需要按人、按团队隔离时，把公钥配给记忆服务（团队模式），再填 LINKEE_ADMIN_TOKEN。" />
     <LoadError error={settings.error} onRetry={() => void settings.refetch()} />
     <div className="split">
       <div className="panel">
@@ -40,8 +40,8 @@ export function ConnectionPage() {
           {status && !status.ok && <Alert type="error" showIcon message={status.message} style={{ marginBottom: 16 }} />}
           {status?.ok && <Alert type="success" showIcon style={{ marginBottom: 16 }}
             message={status.mode === "personal"
-              ? `已连通（个人模式，库 ${status.profile ?? "shared"}）。可以到「个人记忆库」查看和删除记忆。`
-              : `已连通。引擎上有 ${status.grants} 条授权、${status.revoked} 条吊销。${status.reconciled ? "已按平台记录对齐。" : ""}`} />}
+              ? `已连通（个人模式，库 ${status.profile ?? "shared"}）。可以到「记忆库」查看和删除记忆。`
+              : `已连通（团队模式）。引擎上有 ${status.grants} 条授权、${status.revoked} 条吊销。${status.reconciled ? "已按平台记录对齐。" : ""}`} />}
           <Form form={form} layout="vertical" requiredMark={false} onFinish={values => save.mutate(values)} disabled={!data}>
             <Form.Item name="engineUrl" label="记忆服务地址" rules={[{ required: true, message: "请输入地址" }, { pattern: /^https?:\/\//, message: "要以 http:// 或 https:// 开头" }]}>
               <Input placeholder="http://127.0.0.1:8765" />

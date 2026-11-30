@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Button, Empty, Space, Table, Typography } from "antd";
 import { ArrowRight, RefreshCw } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
-import type { Overview, WorkspaceSummary } from "../api/types";
+import type { MemoryOverview, Overview, WorkspaceSummary } from "../api/types";
 import { formatTime, Health, LoadError, Mono, Page, PageHeader, relativeTime, StatRow, useAdmin, useSession } from "../components/common";
 
 export function OverviewPage() {
@@ -11,6 +11,12 @@ export function OverviewPage() {
   const navigate = useNavigate();
   const data = overview.data, engine = data?.engine;
   const totals = data?.totals;
+  const personal = engine?.ok && engine.mode === "personal";
+  const library = useAdmin<MemoryOverview>("view-overview-personal", "/api/personal/view/overview", { enabled: !!personal, retry: false });
+  // 个人模式只有一个库；团队模式是各个团队库的和。
+  const memories = personal
+    ? library.data?.memories.total ?? null
+    : (data?.workspaces ?? []).reduce<number | null>((sum, row) => sum === null || row.memories == null ? null : sum + row.memories, 0);
 
   return <Page>
     <PageHeader title="总览" description="管理平台只保存团队、成员、接入端和签发记录。记忆正文在 LinkeeMem 里，平台通过管理令牌调用它的 /admin 接口。"
@@ -33,9 +39,11 @@ export function OverviewPage() {
           <dl className="kv">
             <dt>地址</dt><dd><Mono>{engine?.url ?? "—"}</Mono></dd>
             <dt>管理令牌</dt><dd>{engine ? engine.hasToken ? "已填写" : <Typography.Text type="warning">未填写</Typography.Text> : "—"}</dd>
-            {engine?.ok ? <><dt>引擎状态</dt><dd>{engine.mode === "personal"
-              ? <span>个人模式（库 <Mono>{engine.profile ?? "shared"}</Mono>），<Link to="/personal">查看记忆</Link></span>
-              : `${engine.grants} 条授权，${engine.revoked} 条吊销`}</dd></>
+            {engine?.ok ? <>
+              <dt>运行模式</dt><dd>{personal
+                ? <span>个人模式（库 <Mono>{engine.profile ?? "shared"}</Mono>），<Link to="/personal">打开记忆库</Link></span>
+                : <span>团队模式，{engine.grants} 条授权，{engine.revoked} 条吊销，<Link to="/people">按成员看个人记忆</Link></span>}</dd>
+              <dt>记忆</dt><dd>{memories === null ? "读不到" : <>{memories} 条{personal ? "" : `，分在 ${data?.workspaces.length ?? 0} 个团队`}</>}</dd></>
               : engine && <><dt>原因</dt><dd><Typography.Text type="danger">{engine.message}</Typography.Text></dd></>}
           </dl>
           <Space style={{ marginTop: 14 }}>
@@ -62,6 +70,7 @@ export function OverviewPage() {
         locale={{ emptyText: <Empty description={<span>还没有团队，<Link to="/workspaces?create=1">新建一个</Link></span>} /> }}
         columns={[
           { title: "团队", key: "name", render: (_, row) => <div className="cell-title"><strong>{row.title}</strong><span className="mono">{row.name}</span></div> },
+          { title: "记忆", dataIndex: "memories", width: 90, align: "right", render: (value: number | null | undefined) => value == null ? "—" : value },
           { title: "成员", dataIndex: "members", width: 90, align: "right" },
           { title: "接入端", dataIndex: "clients", width: 90, align: "right" },
           { title: "有效令牌", dataIndex: "activeTokens", width: 100, align: "right" },
