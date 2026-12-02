@@ -23,7 +23,7 @@ MAX_BODY = 512 * 1024
 TEAM_ACTOR = "@team"
 WORKSPACE_ROUTE = re.compile(r"^/api/workspaces/([^/]+)(?:/(.*))?$")
 # 记忆服务 /admin 下的只读汇总接口，页面按维度取数。
-VIEWS = ("overview", "shortcuts", "kb", "db", "graph", "skills", "evolution", "dream")
+VIEWS = ("overview", "devices", "shortcuts", "kb", "db", "graph", "skills", "evolution", "dream")
 DREAM_KEYS = ("enabled", "idleSeconds", "accumulateRounds", "accumulateMaxChars", "intervalSeconds")
 TOO_OLD = "记忆服务的版本较旧，没有这个接口。更新 LinkeeMem 后重试"
 
@@ -175,7 +175,15 @@ def _workspace_route(
         if not member or member["workspace"] != name:
             raise ApiError(400, "成员不存在")
         client_name = _text(body, "name")
-        client_id = store.add_client(member["id"], client_name)
+        client_id = store.add_client(
+            member["id"],
+            client_name,
+            device_id=_text(body, "device_id", required=False),
+            device_type=_text(body, "device_type", required=False),
+            device_name=_text(body, "device_name", required=False),
+            device_platform=_text(body, "device_platform", required=False),
+            device_layer=_text(body, "device_layer", required=False) or "member",
+        )
         store.audit(operator, "添加接入端", f"{name}/{client_name}")
         return 201, store.client(client_id)
     if len(parts) == 2 and parts[0] == "clients" and method == "DELETE":
@@ -225,6 +233,8 @@ def _workspace_route(
                 kind=_query_text(query, "kind"),
                 person=_query_text(query, "person"),
                 layer=_query_text(query, "layer"),
+                device=_query_text(query, "device"),
+                device_type=_query_text(query, "device_type"),
                 state=_query_text(query, "state") or "active",
                 since=_number(query, "since"),
                 until=_number(query, "until"),
@@ -404,6 +414,8 @@ def _personal_memories(handler: "Handler", query: dict[str, list[str]]) -> list[
         kind=_query_text(query, "kind"),
         person=_query_text(query, "person"),
         layer=_query_text(query, "layer"),
+        device=_query_text(query, "device"),
+        device_type=_query_text(query, "device_type"),
         state=_query_text(query, "state") or "active",
         since=_number(query, "since"),
         until=_number(query, "until"),
@@ -452,6 +464,7 @@ def _view(handler: "Handler", workspace: str, dimension: str, query: dict[str, l
         dimension,
         q=_query_text(query, "q"),
         entity=_query_text(query, "entity"),
+        device_type=_query_text(query, "device_type"),
     )
 
 
@@ -602,10 +615,11 @@ def _hit(hit: dict[str, Any]) -> dict[str, Any]:
         score = float(hit.get("score") or 0)
     except (TypeError, ValueError):
         score = 0.0
-    return {
+    result: dict[str, Any] = {
         "id": str(hit.get("id") or ""),
         "layer": str(hit.get("layer") or "member"),
         "person": str(hit.get("person") or hit.get("agent") or ""),
+        "agent": str(hit.get("agent") or ""),
         "kind": str(hit.get("kind") or ""),
         "content": str(hit.get("content") or "")[:400],
         "createdAt": hit.get("createdAt"),
@@ -614,6 +628,9 @@ def _hit(hit: dict[str, Any]) -> dict[str, Any]:
         "matchSource": str(hit.get("matchSource") or ""),
         "recallCount": int(hit.get("recallCount") or 0),
     }
+    if isinstance(hit.get("device"), dict) and hit["device"].get("id"):
+        result["device"] = hit["device"]
+    return result
 
 
 def _reconcile(app: Any) -> tuple[dict[str, Any], bool]:
@@ -705,7 +722,11 @@ def _number(query: dict[str, list[str]], key: str) -> float | None:
 
 
 def _token_row(row: dict[str, Any]) -> dict[str, Any]:
-    return {key: row[key] for key in ("jti", "client_id", "workspace", "person", "role", "client_name", "exp", "created_at", "revoked_at")}
+    keys = (
+        "jti", "client_id", "workspace", "person", "role", "client_name",
+        "device_id", "device_type", "device_name", "exp", "created_at", "revoked_at",
+    )
+    return {key: row.get(key, "") for key in keys}
 
 
 # ---- 请求与响应 ----

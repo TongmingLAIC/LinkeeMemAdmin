@@ -69,6 +69,8 @@ class EngineClient:
         kind: str = "",
         person: str = "",
         layer: str = "",
+        device: str = "",
+        device_type: str = "",
         state: str = "active",
         since: float | None = None,
         until: float | None = None,
@@ -84,6 +86,10 @@ class EngineClient:
             params["person"] = person
         if layer:
             params["layer"] = layer
+        if device:
+            params["device"] = device
+        if device_type:
+            params["device_type"] = device_type
         if since is not None:
             params["since"] = str(since)
         if until is not None:
@@ -95,7 +101,7 @@ class EngineClient:
         return items if isinstance(items, list) else []
 
     def view(self, workspace: str, dimension: str, **filters: str) -> dict[str, Any]:
-        """只读汇总接口。dimension 是 /admin 下的一个名字：overview、shortcuts、kb、db、graph、skills、evolution、dream。"""
+        """只读汇总接口。dimension 是 /admin 下的一个名字：overview、devices、shortcuts、kb、db、graph、skills、evolution、dream。"""
         params = {"workspace": workspace, **{key: value for key, value in filters.items() if value}}
         return self._send("GET", f"/admin/{quote(dimension)}?{urlencode(params)}")
 

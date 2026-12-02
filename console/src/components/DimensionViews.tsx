@@ -2,10 +2,10 @@ import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Alert, App, Button, Collapse, Descriptions, Empty, Input, InputNumber, Segmented, Space, Statistic, Switch, Table, Tag, Typography } from "antd";
 import { ApiError, send } from "../api/client";
-import type { DbView, DreamView, EvolutionView, GraphView, KbView, ShortcutsView, SkillsView } from "../api/types";
-import { errorText, formatTime, LoadError, Mono, useAdmin, useSession } from "./common";
+import { deviceTypeLabel, type DbView, type DeviceItem, type DevicesView, type DreamView, type EvolutionView, type GraphView, type KbView, type ShortcutsView, type SkillsView } from "../api/types";
+import { errorText, formatTime, LoadError, Mono, relativeTime, useAdmin, useSession } from "./common";
 
-const SECTIONS = [["kb", "知识库"], ["db", "数据表"], ["graph", "图谱"], ["shortcuts", "常用语与沉淀"], ["skills", "技能"]];
+const SECTIONS = [["devices", "接入设备"], ["kb", "知识库"], ["db", "数据表"], ["graph", "图谱"], ["shortcuts", "常用语与沉淀"], ["skills", "技能"]];
 const PROVIDERS: Record<string, string> = { keyword: "关键词", chroma: "向量（Chroma）", lancedb: "向量（LanceDB）" };
 const FILE_KINDS: Record<string, string> = { docs: "资料", chunks: "分块", triplets: "三元组", tables: "数据", images: "图片" };
 type GraphAround = NonNullable<GraphView["around"]>;
@@ -31,12 +31,51 @@ export function DimensionViews({ base }: { base: string }) {
   const [section, setSection] = useState("kb");
   return <div className="dimension-views">
     <div className="panel-toolbar"><Segmented value={section} onChange={setSection} options={SECTIONS.map(([value, label]) => ({ value, label }))} /></div>
+    {section === "devices" ? <DevicesSection base={base} /> : null}
     {section === "kb" ? <KbSection base={base} /> : null}
     {section === "db" ? <DbSection base={base} /> : null}
     {section === "graph" ? <GraphSection base={base} /> : null}
     {section === "shortcuts" ? <ShortcutsSection base={base} /> : null}
     {section === "skills" ? <SkillsSection base={base} /> : null}
   </div>;
+}
+
+function DevicesSection({ base }: { base: string }) {
+  const view = useAdmin<DevicesView>(`view-devices-${base}`, `${base}/view/devices`, { retry: false });
+  const items = view.data?.items ?? [];
+  return <>
+    <Problem error={view.error} onRetry={() => void view.refetch()} />
+    {view.data && <>
+      <div className="view-stats">
+        <Statistic title="已记录设备" value={items.length} />
+        <Statistic title="令牌绑定" value={items.filter(item => item.verified).length} />
+        <Statistic title="已入图谱" value={items.filter(item => item.graphSynced).length} />
+        <Statistic title="关联记忆" value={items.reduce((sum, item) => sum + (item.memoryCount || 0), 0)} />
+      </div>
+      <Table<DeviceItem> rowKey="id" size="small" pagination={items.length > 20 ? { pageSize: 20, hideOnSinglePage: true } : false}
+        dataSource={items} locale={{ emptyText: <Empty description="还没有接入过带设备信息的终端" /> }}
+        columns={[
+          { title: "设备", key: "dev", render: (_, row) => <Space size={6} wrap>
+            <Tag color="cyan" bordered={false}>{deviceTypeLabel(row.type)}</Tag>
+            <strong>{row.name || row.id}</strong>
+            <Mono>{row.id}</Mono>
+            {row.platform ? <Tag bordered={false}>{row.platform}</Tag> : null}
+          </Space> },
+          { title: "归属", key: "owner", width: 150, render: (_, row) => <Space size={4}>
+            <Tag color={row.layer === "team" ? "blue" : "gold"} bordered={false}>{row.layer === "team" ? "团队共享" : row.owner || "个人"}</Tag>
+          </Space> },
+          { title: "智能体", dataIndex: "agents", render: (agents: string[]) => agents?.length
+            ? <Space size={4} wrap>{agents.map(name => <Tag key={name} bordered={false}><Mono>{name}</Mono></Tag>)}</Space>
+            : <Typography.Text type="secondary">—</Typography.Text> },
+          { title: "状态", key: "flags", width: 150, render: (_, row) => <Space size={4} wrap>
+            {row.verified ? <Tag color="success" bordered={false}>令牌绑定</Tag> : <Tag bordered={false}>客户端声明</Tag>}
+            {row.graphSynced ? <Tag color="purple" bordered={false}>已入图谱</Tag> : null}
+          </Space> },
+          { title: "记忆数", dataIndex: "memoryCount", width: 80, align: "right" },
+          { title: "最近活跃", dataIndex: "lastSeenAt", width: 120, render: (value: number) => value ? <span title={formatTime(value)}>{relativeTime(value)}</span> : "—" },
+        ]} />
+    </>}
+  </>;
 }
 
 function KbSection({ base }: { base: string }) {

@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Alert, App, Button, Descriptions, Form, InputNumber, Modal, Segmented, Space, Typography } from "antd";
+import { Alert, App, Button, Descriptions, Form, InputNumber, Modal, Segmented, Space, Tag, Typography } from "antd";
 import { send } from "../api/client";
-import type { Client, Created, Settings } from "../api/types";
+import { deviceTypeLabel, type Client, type Created, type Settings } from "../api/types";
 import { errorText, formatTime, Mono, RoleTag, useAdmin, useSession } from "./common";
 
 const presets = [{ value: 8, label: "8 小时" }, { value: 24, label: "1 天" }, { value: 168, label: "7 天" }, { value: 720, label: "30 天" }, { value: 0, label: "自定义" }];
@@ -30,7 +30,23 @@ export function IssueTokenModal({ workspace, client, onClose }: { workspace: str
         { key: "who", label: "成员", children: <>{client.display_name} <Mono>{client.person}</Mono></> },
         { key: "client", label: "接入端", children: <Mono>{client.name}</Mono> },
         { key: "role", label: "角色", children: <RoleTag role={client.role} /> },
+        ...(client.device_id || client.device_type || client.device_name ? [{
+          key: "device",
+          label: "绑定设备",
+          children: <Space size={6} wrap>
+            <Tag color="cyan" bordered={false}>{deviceTypeLabel(client.device_type)}</Tag>
+            <span>{client.device_name || client.device_id || client.name}</span>
+            {client.device_id ? <Mono>{client.device_id}</Mono> : null}
+            {client.device_platform ? <Tag bordered={false}>{client.device_platform}</Tag> : null}
+            {client.device_layer === "team" ? <Tag color="blue" bordered={false}>团队共享设备</Tag> : null}
+          </Space>,
+        }] : []),
       ]} />
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+        {client.device_id || client.device_type || client.device_name
+          ? "签出的令牌会锁定上面的设备身份（verified），客户端请求头不能改写。"
+          : "未绑定设备时，端侧仍可在连接时通过 X-Linkee-Device-* 请求头或 clientInfo 上报设备来源。"}
+      </Typography.Text>
       <Form layout="vertical">
         <Form.Item label="有效期" extra="最长 30 天（720 小时）。到期后需要重新签发。" style={{ marginBottom: 0 }}>
           <Space direction="vertical" size={8}>
@@ -55,7 +71,7 @@ export function CreatedTokenModal({ created, onClose }: { created: Created; onCl
       <div className="endpoint-box" style={{ margin: 0 }}>
         <span>在智能体的 MCP 配置里使用</span>
         <Typography.Text copyable={{ text: endpoint }}><Mono>{endpoint}</Mono></Typography.Text>
-        <small>请求头：<Mono>Authorization: Bearer &lt;上面的令牌&gt;</Mono>。到期时间 {formatTime(created.exp)}。</small>
+        <small>请求头：<Mono>Authorization: Bearer &lt;上面的令牌&gt;</Mono>。可选设备头：<Mono>X-Linkee-Device-Id / Type / Name</Mono>。到期时间 {formatTime(created.exp)}。</small>
       </div>
     </Space>
   </Modal>;

@@ -18,7 +18,7 @@ from linkee_admin.store import Store
 from linkee_admin.tokens import verify_rs256
 
 TOKEN = "admin-token-0123456789"
-VIEWS = ("overview", "shortcuts", "kb", "db", "graph", "skills", "evolution", "dream")
+VIEWS = ("overview", "devices", "shortcuts", "kb", "db", "graph", "skills", "evolution", "dream")
 
 
 class EngineHandler(BaseHTTPRequestHandler):
@@ -43,6 +43,12 @@ class EngineHandler(BaseHTTPRequestHandler):
                 return
             self._json({"grants": getattr(self.server, "policy_grants", []), "revoked": getattr(self.server, "policy_revoked", [])})
             return
+        if path == "/admin/devices":
+            self._json({"workspace": parse_qs(parsed.query).get("workspace", [""])[0], "items": [
+                {"id": "watch-linlan", "type": "watch", "name": "林岚的手表", "platform": "vela", "owner": "linlan", "layer": "member",
+                 "agents": ["xiaoai-watch"], "verified": True, "graphSynced": False, "memoryCount": 2, "firstSeenAt": 1_700_000_000, "lastSeenAt": 1_700_000_500},
+            ]})
+            return
         if path.startswith("/admin/") and path.rsplit("/", 1)[1] in VIEWS:
             # 只读汇总接口。old=True 模拟版本较旧、还没有这些接口的记忆服务。
             if getattr(self.server, "old", False):
@@ -64,6 +70,7 @@ class EngineHandler(BaseHTTPRequestHandler):
             self._json({"dimension": name, "workspace": workspace, "q": query.get("q", [""])[0], "entity": query.get("entity", [""])[0]})
             return
         if path == "/admin/memories":
+            self.server.last_memories_query = parse_qs(parsed.query)
             self._json({"items": [{"id": "m-1", "layer": "team", "person": "admin", "excerpt": "周会在周一", "recordStatus": "active"}]})
             return
         if path == "/admin/memory":
@@ -492,6 +499,81 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(get("/console/assets/app.js")[:2], (200, "text/javascript; charset=utf-8"))
         self.assertIn("root", get("/console/workspaces/alpha")[2])
         self.assertIn("root", get("/console/../../admin.sqlite")[2])
+
+    def test_device_bound_clients_issue_tokens_with_locked_device_claims(self):
+        self.signIn()
+        self.call("POST", "/api/workspaces", {"name": "alpha"})
+        _s, member = self.call("POST", "/api/workspaces/alpha/members", {"person": "linlan", "display_name": "林岚"})
+        # 1. 登记一个绑定了手表的接入端
+        status, watch_client = self.call("POST", "/api/workspaces/alpha/clients", {
+            "member_id": member["id"], "name": "xiaoai-watch", "device_type": "watch",
+            "device_id": "watch-linlan-01", "device_name": "林岚的手表", "device_platform": "vela",
+        })
+        self.assertEqual(status, 201)
+        self.assertEqual((watch_client["device_type"], watch_client["device_id"], watch_client["device_layer"]), ("watch", "watch-linlan-01", "member"))
+        # 不认识的设备类型归一为 unknown，不报错
+        status, odd_client = self.call("POST", "/api/workspaces/alpha/clients", {
+            "member_id": member["id"], "name": "glasses", "device_type": "smart-glasses", "device_id": "glass-01",
+        })
+        self.assertEqual((status, odd_client["device_type"]), (201, "unknown"))
+        # 2. 不绑定设备的接入端照常登记
+        status, plain_client = self.call("POST", "/api/workspaces/alpha/clients", {"member_id": member["id"], "name": "cursor"})
+        self.assertEqual(status, 201)
+        self.assertEqual(plain_client["device_type"], "")
+
+        # 3. 绑定设备的接入端签出的令牌带 device 声明；设备 ID 没填时默认用接入端名称
+        status, watch_token = self.call("POST", "/api/workspaces/alpha/tokens", {"client_id": watch_client["id"], "hours": 24})
+        self.assertEqual(status, 201)
+        claims = verify_rs256(self.app.private.public_key(), watch_token["token"])
+        self.assertEqual(claims["device"], {"id": "watch-linlan-01", "type": "watch", "name": "林岚的手表", "layer": "member", "platform": "vela"})
+        status, plain_token = self.call("POST", "/api/workspaces/alpha/tokens", {"client_id": plain_client["id"], "hours": 24})
+        claims = verify_rs256(self.app.private.public_key(), plain_token["token"])
+        self.assertNotIn("device", claims)
+
+        # 4. 签发记录里带着设备，令牌页能看出这把令牌锁在哪台设备上
+        status, detail = self.call("GET", "/api/workspaces/alpha")
+        self.assertEqual(status, 200)
+        by_client = {token["client_id"]: token for token in detail["tokens"]}
+        self.assertEqual(by_client[watch_client["id"]]["device_id"], "watch-linlan-01")
+        self.assertEqual(by_client[watch_client["id"]]["device_type"], "watch")
+        self.assertEqual(by_client[plain_client["id"]]["device_id"], "")
+        self.assertEqual(self.call("GET", "/api/tokens")[1]["items"][0]["device_name"], "林岚的手表")
+        # 接入端列表里带设备字段（按成员、名称排序：cursor、glasses、xiaoai-watch）
+        self.assertEqual(
+            [(c["name"], c["device_id"]) for c in detail["clients"]],
+            [("cursor", ""), ("glasses", "glass-01"), ("xiaoai-watch", "watch-linlan-01")],
+        )
+
+        # 5. 团队机器人绑定团队共享设备时，device.layer 写成 team
+        _s, bot = self.call("POST", "/api/workspaces/alpha/members", {"person": "meeting-bot", "role": "team_bot"})
+        _s, bot_client = self.call("POST", "/api/workspaces/alpha/clients", {
+            "member_id": bot["id"], "name": "room-screen", "device_type": "server", "device_id": "room-screen-01", "device_layer": "team",
+        })
+        _s, bot_token = self.call("POST", "/api/workspaces/alpha/tokens", {"client_id": bot_client["id"], "hours": 24})
+        claims = verify_rs256(self.app.private.public_key(), bot_token["token"])
+        self.assertEqual((claims["device"]["layer"], claims["device"]["type"]), ("team", "server"))
+
+    def test_devices_view_and_device_filters_are_proxied(self):
+        self.signIn()
+        self.call("POST", "/api/workspaces", {"name": "alpha"})
+        status, devices = self.call("GET", "/api/workspaces/alpha/view/devices")
+        self.assertEqual(status, 200)
+        self.assertEqual((devices["items"][0]["id"], devices["items"][0]["verified"]), ("watch-linlan", True))
+        # 设备视图也属于只读汇总，个人模式下的库同样能看
+        self.engine.mode = "personal"
+        self.call("PUT", "/api/settings", {"engineUrl": f"http://127.0.0.1:{self.engine.server_address[1]}", "adminToken": TOKEN})
+        self.assertEqual(self.call("GET", "/api/personal/view/devices")[0], 200)
+        # 按设备筛选记忆：参数原样转给记忆服务
+        self.engine.mode = "enterprise"
+        self.call("PUT", "/api/settings", {"engineUrl": f"http://127.0.0.1:{self.engine.server_address[1]}", "adminToken": TOKEN})
+        status, _body = self.call("GET", "/api/workspaces/alpha/memories?device=watch-linlan-01&device_type=watch")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.engine.last_memories_query.get("device"), ["watch-linlan-01"])
+        self.assertEqual(self.engine.last_memories_query.get("device_type"), ["watch"])
+        self.engine.mode = "personal"
+        self.call("PUT", "/api/settings", {"engineUrl": f"http://127.0.0.1:{self.engine.server_address[1]}", "adminToken": TOKEN})
+        self.assertEqual(self.call("GET", "/api/personal/memories?device=watch-linlan-01")[0], 200)
+        self.assertEqual(self.engine.last_memories_query.get("device"), ["watch-linlan-01"])
 
 
 class tempfile_dir:

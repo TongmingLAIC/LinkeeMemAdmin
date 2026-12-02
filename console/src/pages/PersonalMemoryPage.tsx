@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Alert, Button, Result, Space, Tag, Typography } from "antd";
 import { RefreshCw } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import type { MemoryItem, MemoryOverview, Overview } from "../api/types";
+import { deviceTypeLabel, type MemoryItem, type MemoryOverview, type Overview } from "../api/types";
 import { errorText, LoadError, Page, PageHeader, StatRow, useAdmin } from "../components/common";
 import { DimensionViews } from "../components/DimensionViews";
 import { ByDayBars, countLabel, emptyFilters, FacetBar, KindStrip, MemoryList, memoryQuery, ShareBar, type MemoryFilters } from "../components/MemoryFacets";
@@ -64,6 +64,13 @@ function LibraryBody({ profile }: { profile: string }) {
           {person.person}<b>{person.count}</b>
         </Tag.CheckableTag>))}</div>
     </div>}
+    {stats.data?.devices && stats.data.devices.length > 0 && <div className="panel">
+      <div className="panel-head"><div><h3>接入设备</h3><p>点一台设备就只看它写入的记忆</p></div></div>
+      <div className="panel-body kind-strip">{stats.data.devices.slice(0, 30).map(device => (
+        <Tag.CheckableTag key={device.id} checked={filters.device === device.id} className="kind-chip" onChange={() => patch({ device: filters.device === device.id ? "" : device.id })}>
+          {deviceTypeLabel(device.type)} · {device.name || device.id}<b>{device.memoryCount}</b>
+        </Tag.CheckableTag>))}</div>
+    </div>}
     <div className="panel">
       <div className="memory-list-head">
         <h3>库里的记忆</h3>
@@ -71,7 +78,7 @@ function LibraryBody({ profile }: { profile: string }) {
         {list.data ? <Typography.Text type="secondary">{countLabel(rows, 500)}</Typography.Text> : null}
         <Button size="small" icon={<RefreshCw size={13} />} loading={list.isFetching} onClick={() => void list.refetch()}>刷新</Button>
       </div>
-      <div className="facet-bar-wrap"><FacetBar filters={filters} onChange={patch} people={memory?.byPerson.map(item => item.person) ?? []} /></div>
+      <div className="facet-bar-wrap"><FacetBar filters={filters} onChange={patch} people={memory?.byPerson.map(item => item.person) ?? []} devices={stats.data?.devices ?? []} /></div>
       {list.error ? <Alert type="error" showIcon message={errorText(list.error, "读取失败")} /> : <MemoryList items={rows} onOpen={setOpenId} empty="库里还没有记忆" />}
     </div>
     <div className="panel"><DimensionViews base={base} /></div>
