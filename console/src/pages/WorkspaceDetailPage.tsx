@@ -4,7 +4,7 @@ import { Alert, App, Button, Drawer, Empty, Form, Input, Modal, Popconfirm, Resu
 import { ArrowRight, KeyRound, Plus, RefreshCw } from "lucide-react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ApiError, send } from "../api/client";
-import type { Client, Experience, IssuedToken, Member, Role, WorkspaceDetail } from "../api/types";
+import { DEVICE_TYPES, deviceTypeLabel, type Client, type DeviceLayer, type DeviceType, type Experience, type IssuedToken, type Member, type Role, type WorkspaceDetail } from "../api/types";
 import { errorText, formatTime, LoadError, Mono, Page, PageHeader, relativeTime, RoleTag, roleOptions, StatRow, TokenStateTag, tokenState, untilTime, useAdmin, useSession } from "../components/common";
 import { IssueTokenModal } from "../components/TokenModals";
 import { DimensionViews } from "../components/DimensionViews";
@@ -88,7 +88,10 @@ function useWrite<T>(fn: (value: T) => Promise<unknown>, success: string, after?
 /* ---- 成员 ---- */
 
 interface MemberValues { person: string; display_name?: string; role: Role }
-interface ClientValues { member_id: number; name: string }
+interface ClientValues {
+  member_id: number; name: string;
+  device_type?: DeviceType | ""; device_id?: string; device_name?: string; device_platform?: string; device_layer?: DeviceLayer;
+}
 
 function MembersTab({ base, data, loading }: TabProps) {
   const [adding, setAdding] = useState(false), [clientFor, setClientFor] = useState<Member>(), [editing, setEditing] = useState<Member>();
@@ -144,13 +147,30 @@ function AddClientModal({ base, members, member, onClose, open }: { base: string
   const [form] = Form.useForm<ClientValues>();
   const add = useWrite((values: ClientValues) => send("POST", `${base}/clients`, values), "接入端已登记", () => { form.resetFields(); onClose(); });
   return <Modal title="登记接入端" open={open ?? !!member} onCancel={onClose} okText="登记" cancelText="取消" confirmLoading={add.isPending} onOk={() => form.submit()} destroyOnHidden>
-    <Form form={form} layout="vertical" requiredMark={false} initialValues={{ member_id: member?.id }} onFinish={values => add.mutate(values)}>
+    <Form form={form} layout="vertical" requiredMark={false} initialValues={{ member_id: member?.id, device_type: "", device_layer: "member" }} onFinish={values => add.mutate(values)}>
       <Form.Item name="member_id" label="成员" rules={[{ required: true, message: "请选择成员" }]}>
         <Select placeholder="选择成员" options={members.map(item => ({ value: item.id, label: `${item.display_name}（${item.person}）` }))} />
       </Form.Item>
-      <Form.Item name="name" label="接入端名称" extra="写进令牌的 client，便于区分同一个人的不同智能体" rules={[{ required: true, whitespace: true, message: "请输入名称" }, { max: 80 }]}>
-        <Input placeholder="cursor" autoFocus={!!member} />
+      <Form.Item name="name" label="接入端名称" extra="写进令牌的 client，便于区分同一个人的不同智能体或终端" rules={[{ required: true, whitespace: true, message: "请输入名称" }, { max: 80 }]}>
+        <Input placeholder="xiaoai-watch / cursor" autoFocus={!!member} />
       </Form.Item>
+      <Form.Item name="device_type" label="绑定设备类型（可选）" extra="填写后签出的 JWT 会锁定设备身份，防伪造；留空则由端侧通过请求头或 clientInfo 上报">
+        <Select options={[{ value: "", label: "不绑定具体设备" }, ...DEVICE_TYPES.map(([value, label]) => ({ value, label }))]} />
+      </Form.Item>
+      <Form.Item name="device_id" label="设备 ID（可选）" extra="逻辑标识，如 watch-linlan-01；填写设备类型时留空则默认同接入端名称">
+        <Input placeholder="watch-linlan-01" maxLength={80} />
+      </Form.Item>
+      <Form.Item name="device_name" label="设备显示名（可选）">
+        <Input placeholder="林岚的小米手表 S4" maxLength={80} />
+      </Form.Item>
+      <Space style={{ width: "100%" }} size={12}>
+        <Form.Item name="device_platform" label="系统/平台（可选）" style={{ flex: 1, marginBottom: 0 }}>
+          <Input placeholder="vela / hyperos / ios / windows" maxLength={40} />
+        </Form.Item>
+        <Form.Item name="device_layer" label="设备可见层" extra="个人设备默认不进团队公共图谱" style={{ flex: 1, marginBottom: 0 }}>
+          <Select options={[{ value: "member", label: "个人设备（保护隐私）" }, { value: "team", label: "团队共享设备（可入图谱）" }]} />
+        </Form.Item>
+      </Space>
     </Form>
   </Modal>;
 }
@@ -163,12 +183,19 @@ function ClientsTab({ base, data, loading, onIssue }: TabProps & { onIssue: (cli
   const now = Date.now() / 1000;
   const liveCount = (client: Client) => (data?.tokens ?? []).filter(token => token.client_id === client.id && !token.revoked_at && token.exp > now).length;
   return <>
-    <div className="panel-toolbar"><Typography.Text type="secondary">令牌按接入端签发，角色跟随所属成员。</Typography.Text><span className="spacer" />
+    <div className="panel-toolbar"><Typography.Text type="secondary">令牌按接入端签发，角色跟随所属成员；可按设备单独登记与吊销。</Typography.Text><span className="spacer" />
       <Button icon={<Plus size={14} />} disabled={!data?.members.length} onClick={() => setAdding(true)}>登记接入端</Button></div>
     <Table<Client> rowKey="id" loading={loading} dataSource={data?.clients ?? []} pagination={false}
       locale={{ emptyText: <Empty description={data?.members.length ? "还没有接入端" : "先添加成员，再登记接入端"} /> }}
       columns={[
         { title: "接入端", dataIndex: "name", render: (value: string) => <Mono>{value}</Mono> },
+        { title: "绑定设备", key: "device", render: (_, row) => (row.device_id || row.device_type || row.device_name)
+          ? <Space size={4} wrap>
+              <Tag color="cyan" bordered={false}>{deviceTypeLabel(row.device_type)}</Tag>
+              <span>{row.device_name || row.device_id || row.name}</span>
+              {row.device_layer === "team" ? <Tag color="blue" bordered={false}>共享</Tag> : null}
+            </Space>
+          : <Typography.Text type="secondary">未绑定</Typography.Text> },
         { title: "所属成员", key: "who", render: (_, row) => <div className="cell-title"><strong>{row.display_name}</strong><span className="mono">{row.person}</span></div> },
         { title: "角色", dataIndex: "role", width: 150, render: (role: Role) => <RoleTag role={role} /> },
         { title: "有效令牌", key: "live", width: 100, align: "right", render: (_, row) => liveCount(row) },
@@ -204,6 +231,9 @@ export function TokenTable({ rows, loading, onRevoke, showWorkspace = false }: {
     locale={{ emptyText: <Empty description="还没有签发令牌" /> }}
     columns={[
       { title: "持有人", key: "who", render: (_, row) => <div className="cell-title"><strong>{row.person}</strong><span className="mono">{row.client_name}</span></div> },
+      { title: "绑定设备", key: "device", width: 170, render: (_, row) => (row.device_id || row.device_type || row.device_name)
+        ? <Space size={4} wrap><Tag color="cyan" bordered={false}>{deviceTypeLabel(row.device_type)}</Tag><span>{row.device_name || row.device_id}</span></Space>
+        : <Typography.Text type="secondary">—</Typography.Text> },
       ...(showWorkspace ? [{ title: "团队", dataIndex: "workspace", width: 140, render: (value: string) =>
         <a onClick={() => navigate(`/workspaces/${encodeURIComponent(value)}`)}><Mono>{value}</Mono></a> }] : []),
       { title: "角色", dataIndex: "role", width: 140, render: (role: Role) => <RoleTag role={role} /> },

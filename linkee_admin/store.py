@@ -14,6 +14,8 @@ from typing import Any
 
 PROFILE_RE = re.compile(r"[A-Za-z0-9_.-]+")
 ROLES = ("member", "admin", "team_bot", "ingestor")
+DEVICE_TYPES = ("", "phone", "watch", "pc", "tablet", "speaker", "car", "server", "unknown")
+DEVICE_LAYERS = ("member", "team")
 PBKDF2_ROUNDS = 200_000
 
 
@@ -93,7 +95,31 @@ class Store:
             );
             """
         )
+        self._add_columns(
+            "clients",
+            {
+                "device_id": "TEXT NOT NULL DEFAULT ''",
+                "device_type": "TEXT NOT NULL DEFAULT ''",
+                "device_name": "TEXT NOT NULL DEFAULT ''",
+                "device_platform": "TEXT NOT NULL DEFAULT ''",
+                "device_layer": "TEXT NOT NULL DEFAULT 'member'",
+            },
+        )
+        self._add_columns(
+            "issued",
+            {
+                "device_id": "TEXT NOT NULL DEFAULT ''",
+                "device_type": "TEXT NOT NULL DEFAULT ''",
+                "device_name": "TEXT NOT NULL DEFAULT ''",
+            },
+        )
         self._db.commit()
+
+    def _add_columns(self, table: str, columns: dict[str, str]) -> None:
+        present = {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
+        for col, ddl in columns.items():
+            if col not in present:
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
     def close(self) -> None:
         self._db.close()
@@ -202,12 +228,33 @@ class Store:
         row = self._one("SELECT * FROM members WHERE id = ?", (member_id,))
         return dict(row) if row else None
 
-    def add_client(self, member_id: int, name: str) -> int:
+    def add_client(
+        self,
+        member_id: int,
+        name: str,
+        *,
+        device_id: str = "",
+        device_type: str = "",
+        device_name: str = "",
+        device_platform: str = "",
+        device_layer: str = "member",
+    ) -> int:
         client = _person(name)
+        did = _opt_text(device_id, 80)
+        dtype = _device_type(device_type)
+        dname = _opt_text(device_name, 80)
+        dplatform = _opt_text(device_platform, 40)
+        dlayer = device_layer.strip().lower() if device_layer else "member"
+        if dlayer not in DEVICE_LAYERS:
+            dlayer = "member"
         with self._lock:
             cursor = self._db.execute(
-                "INSERT INTO clients (member_id, name, created_at) VALUES (?, ?, ?)",
-                (member_id, client, int(time.time())),
+                """
+                INSERT INTO clients (
+                  member_id, name, device_id, device_type, device_name, device_platform, device_layer, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (member_id, client, did, dtype, dname, dplatform, dlayer, int(time.time())),
             )
             self._db.commit()
             return int(cursor.lastrowid)
@@ -218,6 +265,8 @@ class Store:
             for row in self._all(
                 """
                 SELECT clients.id, clients.name, clients.member_id, clients.created_at,
+                       clients.device_id, clients.device_type, clients.device_name,
+                       clients.device_platform, clients.device_layer,
                        members.person, members.role, members.display_name
                 FROM clients JOIN members ON members.id = clients.member_id
                 WHERE members.workspace = ?
@@ -230,7 +279,9 @@ class Store:
     def client(self, client_id: int) -> dict[str, Any] | None:
         row = self._one(
             """
-            SELECT clients.id, clients.name, members.person, members.role, members.workspace, members.display_name
+            SELECT clients.id, clients.name, clients.device_id, clients.device_type,
+                   clients.device_name, clients.device_platform, clients.device_layer,
+                   members.person, members.role, members.workspace, members.display_name
             FROM clients JOIN members ON members.id = clients.member_id
             WHERE clients.id = ?
             """,
@@ -243,8 +294,9 @@ class Store:
             self._db.execute(
                 """
                 INSERT INTO issued (
-                  jti, client_id, workspace, person, role, client_name, exp, created_at, revoked_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                  jti, client_id, workspace, person, role, client_name,
+                  device_id, device_type, device_name, exp, created_at, revoked_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
                 """,
                 (
                     fields["jti"],
@@ -253,6 +305,9 @@ class Store:
                     fields["person"],
                     fields["role"],
                     fields["client_name"],
+                    str(fields.get("device_id") or ""),
+                    str(fields.get("device_type") or ""),
+                    str(fields.get("device_name") or ""),
                     fields["exp"],
                     int(time.time()),
                 ),
@@ -274,7 +329,8 @@ class Store:
             dict(row)
             for row in self._all(
                 """
-                SELECT jti, client_id, workspace, person, role, client_name, exp, created_at, revoked_at
+                SELECT jti, client_id, workspace, person, role, client_name,
+                       device_id, device_type, device_name, exp, created_at, revoked_at
                 FROM issued WHERE workspace = ? ORDER BY created_at DESC
                 """,
                 (workspace,),
@@ -286,7 +342,8 @@ class Store:
             dict(row)
             for row in self._all(
                 """
-                SELECT jti, client_id, workspace, person, role, client_name, exp, created_at, revoked_at
+                SELECT jti, client_id, workspace, person, role, client_name,
+                       device_id, device_type, device_name, exp, created_at, revoked_at
                 FROM issued ORDER BY created_at DESC
                 """
             )
@@ -435,3 +492,17 @@ def _person(value: str) -> str:
     if not name or len(name) > 80 or any(ord(char) < 32 for char in name):
         raise ValueError("名称不能为空，且不超过 80 个字符")
     return name
+
+
+def _opt_text(value: str, limit: int = 80) -> str:
+    text = str(value or "").strip()
+    if any(ord(char) < 32 for char in text):
+        raise ValueError("内容包含非法控制字符")
+    return text[:limit]
+
+
+def _device_type(value: str) -> str:
+    text = str(value or "").strip().lower()
+    if not text:
+        return ""
+    return text if text in DEVICE_TYPES else "unknown"

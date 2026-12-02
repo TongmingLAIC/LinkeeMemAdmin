@@ -31,12 +31,36 @@ export interface Settings { engineUrl: string; hasToken: boolean; tokenHint: str
 
 export interface Member { id: number; person: string; display_name: string; role: Role; created_at: number }
 
+/** 登记的接入端。绑定设备时签出的令牌带 device 声明，记忆服务只认令牌里的设备，请求头改不了。 */
 export interface Client {
   id: number; name: string; member_id: number; created_at: number; person: string; role: Role; display_name: string;
+  device_id: string; device_type: DeviceType | ""; device_name: string; device_platform: string; device_layer: DeviceLayer;
 }
+
+/** 来源设备。id 是设备标识，type 是终端形态。老记录和没报设备的调用没有这个字段。 */
+export interface DeviceInfo { id: string; type: string; name: string; platform?: string }
+
+export type DeviceType = "phone" | "watch" | "pc" | "tablet" | "speaker" | "car" | "server" | "unknown";
+export type DeviceLayer = "member" | "team";
+
+export const DEVICE_TYPES: ReadonlyArray<readonly [DeviceType, string]> = [
+  ["phone", "手机"], ["watch", "手表"], ["pc", "电脑"], ["tablet", "平板"],
+  ["speaker", "音箱"], ["car", "车机"], ["server", "服务端"], ["unknown", "其他"],
+];
+export function deviceTypeLabel(type: string | undefined | null) {
+  return (DEVICE_TYPES.find(([key]) => key === type) || [type as DeviceType, type || "设备"])[1];
+}
+
+/** 记忆服务 /admin/devices 列出的一台接入设备。 */
+export interface DeviceItem {
+  id: string; type: string; name: string; platform: string; owner: string; layer: DeviceLayer; agents: string[];
+  verified: boolean; graphSynced: boolean; memoryCount: number; firstSeenAt: number; lastSeenAt: number;
+}
+export interface DevicesView { workspace: string; items: DeviceItem[] }
 
 export interface IssuedToken {
   jti: string; client_id: number; workspace: string; person: string; role: Role; client_name: string;
+  device_id?: string; device_type?: string; device_name?: string;
   exp: number; created_at: number; revoked_at: number | null;
 }
 
@@ -60,6 +84,7 @@ export type Layer = "team" | "member";
 /** 记忆服务管理接口列出的一条记忆。createdAt 是 Unix 秒（可能带小数），occurredAt 是 ISO 时间。 */
 export interface MemoryItem {
   id: string; kind: string; layer: Layer; person: string; agent: string; status: string;
+  device?: DeviceInfo;
   recordStatus?: string; supersedes?: string; excerpt?: string; content?: string; createdAt: number;
   recallCount?: number; lastRecalledAt?: number | string; occurredAt?: string; updatedAt?: number;
 }
@@ -71,7 +96,7 @@ export interface MemoryDetail extends MemoryItem {
 
 /** 召回结果里的一条。createdAt / occurredAt 是 ISO 时间。 */
 export interface RecallHit {
-  id: string; layer: Layer; person: string; kind: string; content: string;
+  id: string; layer: Layer; person: string; kind: string; content: string; device?: DeviceInfo;
   createdAt?: string; occurredAt?: string; score?: number; matchSource?: string; recallCount?: number;
 }
 
@@ -104,7 +129,8 @@ export interface MemoryOverview {
     recalled: { never: number; calls: number }; vectors: { built: number; total: number };
   };
   experiences: { pending: number; approved: number; rejected: number; [key: string]: number };
-  counts: { shortcuts: number; kbDocuments: number; kbChunks: number | null; tables: number; graphNodes: number; graphEdges: number; skills: number };
+  devices?: DeviceItem[];
+  counts: { devices?: number; shortcuts: number; kbDocuments: number; kbChunks: number | null; tables: number; graphNodes: number; graphEdges: number; skills: number };
 }
 
 export interface ShortcutItem { id: string; description: string; scene: string; tags: string[]; createdAt?: number; updatedAt?: number }

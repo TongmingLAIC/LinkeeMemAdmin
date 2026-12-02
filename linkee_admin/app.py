@@ -57,18 +57,40 @@ class AdminApp:
         now = int(time.time())
         jti = uuid.uuid4().hex
         exp = now + hours * 3600
-        token = sign_rs256(
-            self.private,
-            {
-                "sub": client["person"],
-                "ws": workspace,
-                "role": client["role"],
-                "client": client["name"],
-                "jti": jti,
-                "iat": now,
-                "exp": exp,
-            },
+        claims: dict[str, Any] = {
+            "sub": client["person"],
+            "ws": workspace,
+            "role": client["role"],
+            "client": client["name"],
+            "jti": jti,
+            "iat": now,
+            "exp": exp,
+        }
+        has_device = any(
+            str(client.get(k) or "").strip()
+            for k in ("device_id", "device_type", "device_name", "device_platform")
         )
+        device_id = ""
+        device_type = ""
+        device_name = ""
+        if has_device:
+            device_id = str(client.get("device_id") or "").strip() or client["name"]
+            device_type = str(client.get("device_type") or "").strip() or "unknown"
+            device_name = str(client.get("device_name") or "").strip() or device_id
+            device_layer = str(client.get("device_layer") or "").strip() or (
+                "team" if client["role"] == "team_bot" else "member"
+            )
+            device_claim: dict[str, str] = {
+                "id": device_id,
+                "type": device_type,
+                "name": device_name,
+                "layer": device_layer,
+            }
+            platform = str(client.get("device_platform") or "").strip()
+            if platform:
+                device_claim["platform"] = platform
+            claims["device"] = device_claim
+        token = sign_rs256(self.private, claims)
         self.store.remember_token(
             jti=jti,
             client_id=client["id"],
@@ -76,6 +98,9 @@ class AdminApp:
             person=client["person"],
             role=client["role"],
             client_name=client["name"],
+            device_id=device_id,
+            device_type=device_type,
+            device_name=device_name,
             exp=exp,
             token=token,
         )

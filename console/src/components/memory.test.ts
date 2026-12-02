@@ -54,6 +54,12 @@ describe("memory list query", () => {
     expect(params(emptyFilters, { person: "张三" }).get("person")).toBe("张三");
   });
 
+  it("filters by source device only when one is picked", () => {
+    expect(params(emptyFilters).has("device")).toBe(false);
+    expect(params({ ...emptyFilters, device: "watch-linlan-01" }).get("device")).toBe("watch-linlan-01");
+    expect(params(emptyFilters, { device: "phone-01" }).get("device")).toBe("phone-01");
+  });
+
   it("names the seven kinds", () => {
     expect(KINDS).toHaveLength(7);
     expect(KINDS.map(([key]) => kindLabel(key))).toEqual(["事实", "偏好", "决定", "流程", "总结", "经验", "技能"]);

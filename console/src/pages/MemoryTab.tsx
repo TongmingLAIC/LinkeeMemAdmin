@@ -3,9 +3,9 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Alert, App, Button, Drawer, Empty, Input, Popconfirm, Select, Space, Statistic, Tag, Typography } from "antd";
 import { RefreshCw, Search, Send, Users } from "lucide-react";
 import { send } from "../api/client";
-import type { Member, MemoryDetail, MemoryItem, RecallColumn, RecallHit } from "../api/types";
+import { deviceTypeLabel, type DeviceItem, type Member, type MemoryDetail, type MemoryItem, type RecallColumn, type RecallHit } from "../api/types";
 import { errorText, formatTime, Mono, relativeTime, RoleTag, useAdmin, useSession } from "../components/common";
-import { countLabel, emptyFilters, FacetBar, LayerTag, memoryQuery, MemoryList, MemoryTags, type MemoryFilters } from "../components/MemoryFacets";
+import { countLabel, DeviceTag, emptyFilters, FacetBar, LayerTag, memoryQuery, MemoryList, MemoryTags, type MemoryFilters } from "../components/MemoryFacets";
 
 const TEAM = "@team";
 const SCOPES: Record<string, string> = { profile: "本库", global: "所有库", session: "会话" };
@@ -89,6 +89,7 @@ function RecallCard({ hit }: { hit: RecallHit }) {
   return <div className={`recall-card is-${hit.layer}`}>
     <div className="recall-card-meta">
       <LayerTag layer={hit.layer} person={hit.layer === "member" ? hit.person : undefined} />
+      <DeviceTag device={hit.device} />
       {typeof hit.score === "number" ? <Tag bordered={false}>分 {hit.score.toFixed(2)}</Tag> : null}
       {!!hit.recallCount ? <Tag bordered={false}>召回 {hit.recallCount} 次</Tag> : null}
       {when ? <time title={when}>{relativeTime(seconds(when))}</time> : null}
@@ -143,6 +144,7 @@ export function MemoryDrawer({ base, itemId, onClose, allowHardDelete = false, o
       <Input.TextArea value={draft} onChange={event => setDraft(event.target.value)} rows={14} className="full-text" />
       <dl className="kv" style={{ marginTop: 12 }}>
         <dt>成员</dt><dd>{data.person || "—"}</dd>
+        <dt>来源设备</dt><dd>{data.device ? `${deviceTypeLabel(data.device.type)} · ${data.device.name || data.device.id}${data.device.platform ? ` (${data.device.platform})` : ""}` : "—"}</dd>
         <dt>来源智能体</dt><dd>{data.agent || "—"}</dd>
         <dt>范围</dt><dd>{SCOPES[data.scope] || data.scope || "—"}</dd>
         <dt>写入时间</dt><dd>{formatTime(data.createdAt)}</dd>
@@ -160,7 +162,11 @@ export function MemoryDrawer({ base, itemId, onClose, allowHardDelete = false, o
 
 /* ---- 团队记忆：只有团队层 ---- */
 
-type OverviewLike = { memories: { byLayer: Record<string, number>; byDay: { count: number }[]; byPerson: { person: string; count: number }[] }; experiences: Record<string, number> };
+type OverviewLike = {
+  memories: { byLayer: Record<string, number>; byDay: { count: number }[]; byPerson: { person: string; count: number }[] };
+  experiences: Record<string, number>;
+  devices?: DeviceItem[];
+};
 
 export function TeamMemoryTab({ base, members, active }: { base: string; members: Member[]; active: boolean }) {
   const [filters, setFilters] = useState<MemoryFilters>(emptyFilters);
@@ -187,7 +193,7 @@ export function TeamMemoryTab({ base, members, active }: { base: string; members
       <span className="spacer" />
       {list.data ? <Typography.Text type="secondary">{countLabel(rows, 500)}</Typography.Text> : null}
     </div>
-    <div className="facet-bar-wrap"><FacetBar filters={filters} onChange={patch} showLayer={false} showPerson={false} /></div>
+    <div className="facet-bar-wrap"><FacetBar filters={filters} onChange={patch} showLayer={false} showPerson={false} devices={stats?.devices ?? []} /></div>
     {list.error ? <Alert type="error" showIcon message={errorText(list.error, "读取失败")} /> : <MemoryList items={rows} onOpen={setOpenId} empty="还没有团队共享的记忆" />}
     <MemoryDrawer base={base} itemId={openId} onClose={() => setOpenId(undefined)} onOpen={setOpenId} />
   </div>;
@@ -230,7 +236,7 @@ export function MemberMemoryTab({ base, members, active, person, onPick }: {
         <span className="spacer" />
         {list.data ? <Typography.Text type="secondary">{countLabel(rows, 500)}</Typography.Text> : null}
       </div>
-      <div className="facet-bar-wrap"><FacetBar filters={{ ...filters, person }} onChange={patch} showLayer={false} people={members.map(item => item.person)} /></div>
+      <div className="facet-bar-wrap"><FacetBar filters={{ ...filters, person }} onChange={patch} showLayer={false} people={members.map(item => item.person)} devices={overview.data?.devices ?? []} /></div>
       {list.error ? <Alert type="error" showIcon message={errorText(list.error, "读取失败")} /> : <MemoryList items={rows} onOpen={setOpenId} empty={chosen ? "这位成员还没有个人记忆" : "还没有个人层的记忆"} />}
     </div>
     <MemoryDrawer base={base} itemId={openId} onClose={() => setOpenId(undefined)} onOpen={setOpenId} />
