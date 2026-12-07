@@ -1,7 +1,8 @@
+import { useState } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WholeGraph as WholeGraphData } from "../api/types";
-import { WholeGraph } from "./WholeGraph";
+import { WholeGraph, WholeGraphCard } from "./WholeGraph";
 
 const graph = (count = 3, relations = [[0, 1], [1, 2]] as [number, number][]): WholeGraphData => ({
   nodes: Array.from({ length: count }, (_, index) => ({ id: `n${index}`, label: `实体${index}`, type: index ? "机构" : "人物" })),
@@ -68,5 +69,45 @@ describe("whole graph", () => {
   it("still draws when a type is missing from the counts", () => {
     render(<WholeGraph graph={graph()} counts={{}} selected="" onSelect={() => undefined} />);
     expect(svg().querySelectorAll(".wg-dot")).toHaveLength(3);
+  });
+});
+
+describe("whole graph card", () => {
+  const counts = { 人物: 2, 机构: 2 };
+  const data = graph(4, [[0, 1], [1, 2], [2, 3], [3, 0]]);
+  /** 图谱页里折叠状态记在上一层，这里照同样的办法放一个带状态的壳。 */
+  function Panel({ truncated = false }: { truncated?: boolean }) {
+    const [folded, setFolded] = useState(false);
+    return <WholeGraphCard graph={{ ...data, truncated }} total={{ nodes: 40, edges: 60 }} counts={counts} selected="" onSelect={() => undefined}
+      folded={folded} onFold={setFolded} />;
+  }
+  const fold = () => screen.getByRole("button", { name: "收起" });
+  const unfold = () => screen.getByRole("button", { name: "展开" });
+
+  it("is open by default, folds and opens again without redrawing", () => {
+    const { container } = render(<Panel />);
+    const body = document.getElementById(fold().getAttribute("aria-controls")!)!;
+    expect(fold()).toHaveAttribute("aria-expanded", "true");
+    expect(body).not.toHaveAttribute("hidden");
+    expect(container.querySelectorAll(".wg-node")).toHaveLength(4);
+    expect(screen.getByText("滚轮缩放，拖动平移")).toBeInTheDocument();
+    fireEvent.click(fold());
+    expect(unfold()).toHaveAttribute("aria-expanded", "false");
+    expect(unfold()).toHaveAttribute("aria-controls", body.id);
+    expect(body).toHaveAttribute("hidden");
+    // 收起只是不显示，图还在，读屏软件也读不到；操作提示跟着藏起来。
+    expect(container.querySelectorAll(".wg-node")).toHaveLength(4);
+    expect(screen.queryByRole("group", { name: "图谱全图" })).not.toBeInTheDocument();
+    expect(screen.queryByText("滚轮缩放，拖动平移")).not.toBeInTheDocument();
+    fireEvent.click(unfold());
+    expect(fold()).toHaveAttribute("aria-expanded", "true");
+    expect(body).not.toHaveAttribute("hidden");
+    expect(screen.getByRole("group", { name: "图谱全图" })).toBeInTheDocument();
+    expect(screen.getByText("滚轮缩放，拖动平移")).toBeInTheDocument();
+  });
+
+  it("says when only the best connected entities fit in the picture", () => {
+    render(<Panel truncated />);
+    expect(screen.getByText("共 40 个实体、60 条关系，图中是连接最多的 4 个实体。")).toBeInTheDocument();
   });
 });
