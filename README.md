@@ -177,7 +177,7 @@ Roles take effect in LinkeeMem and are checked on every call:
 | Role | Name in the console | What it can do |
 | --- | --- | --- |
 | `member` | 成员 | Read team memories and the member's own personal memories; writes are recorded under the member's name |
-| `admin` | 团队管理员 | See every memory in the team and roll the memories of several people up into team memories |
+| `admin` | 团队管理员 | See every memory in the team and roll the memories of several people up into team memories; also manage the team's material: view, roll back and protect workspace revisions, set retention and clean up, inspect and freeze builds, and write the skill library directly |
 | `team_bot` | 只读团队智能体 | Read team memories only |
 | `ingestor` | 只采集 | Write only; cannot recall |
 
