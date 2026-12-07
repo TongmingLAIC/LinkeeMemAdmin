@@ -149,9 +149,16 @@ export interface DbView { workspace: string; available: boolean; reason: string;
 
 export interface GraphNode { id: string; label: string; type: string; props: Record<string, string> }
 export interface GraphEdge { source: string; target: string; relation: string; weight: number; direction: "in" | "out" }
+/** 整张图里的一个实体和一条关系：只有画图要用的字段，不带属性。 */
+export interface WholeNode { id: string; label: string; type: string }
+export interface WholeEdge { source: string; target: string; relation: string; weight: number }
+/** view/graph?full=1 才带。实体或关系超过记忆服务的上限时只有连接最多的那些，truncated 为真。 */
+export interface WholeGraph { nodes: WholeNode[]; edges: WholeEdge[]; truncated: boolean }
 export interface GraphView {
   workspace: string; nodes: number; edges: number; nodeTypes: Record<string, number>; relations: Record<string, number>;
   entities: GraphNode[]; around: { center: GraphNode; nodes: GraphNode[]; edges: GraphEdge[] } | null; missing: string;
+  /** 记忆服务的版本较旧时没有这一项，页面就不画全图。 */
+  graph?: WholeGraph;
 }
 
 export interface SkillItem { name: string; description: string; keywords: string[]; version: string; source: "builtin" | "profile" }
