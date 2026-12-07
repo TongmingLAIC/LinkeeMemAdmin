@@ -459,12 +459,14 @@ def _personal_view(handler: "Handler", operator: str, method: str, rest: str, qu
 def _view(handler: "Handler", workspace: str, dimension: str, query: dict[str, list[str]]) -> dict[str, Any]:
     if dimension not in VIEWS:
         raise ApiError(404, "没有这个维度")
+    # full=1 只对图谱有意义：记忆服务会多带一份整张图的实体和关系，供控制台画全图。
     return handler.server.app.engine().view(
         workspace,
         dimension,
         q=_query_text(query, "q"),
         entity=_query_text(query, "entity"),
         device_type=_query_text(query, "device_type"),
+        full="1" if _query_text(query, "full") == "1" else "",
     )
 
 

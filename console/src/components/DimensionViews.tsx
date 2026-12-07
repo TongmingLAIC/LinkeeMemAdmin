@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Alert, App, Button, Collapse, Descriptions, Empty, Input, InputNumber, Segmented, Space, Statistic, Switch, Table, Tag, Typography } from "antd";
 import { ApiError, send } from "../api/client";
-import { deviceTypeLabel, type DbView, type DeviceItem, type DevicesView, type DreamView, type EvolutionView, type GraphView, type KbView, type ShortcutsView, type SkillsView } from "../api/types";
+import { deviceTypeLabel, type DbView, type DeviceItem, type DevicesView, type DreamView, type EvolutionView, type GraphEdge, type GraphNode, type GraphView, type KbView, type ShortcutsView, type SkillsView } from "../api/types";
+import { textWidth, typeColors } from "./graphLayout";
+import { WholeGraph } from "./WholeGraph";
 import { errorText, formatTime, LoadError, Mono, relativeTime, useAdmin, useSession } from "./common";
 
 const SECTIONS = [["devices", "接入设备"], ["kb", "知识库"], ["db", "数据表"], ["graph", "图谱"], ["shortcuts", "常用语与沉淀"], ["skills", "技能"]];
@@ -136,7 +138,12 @@ function GraphSection({ base }: { base: string }) {
   if (query.q) search.set("q", query.q);
   if (query.entity) search.set("entity", query.entity);
   const view = useAdmin<GraphView>(`view-graph-${base}`, `${base}/view/graph?${search.toString()}`, { retry: false });
+  // 整张图单独取一次：搜索和选中实体只改下面的小列表，不用每次都重传全部实体和关系。
+  const whole = useAdmin<GraphView>(`view-graph-whole-${base}`, `${base}/view/graph?full=1`, { retry: false });
   const data = view.data;
+  const graph = whole.data?.graph;
+  const colors = useMemo(() => typeColors(data?.nodeTypes ?? {}), [data?.nodeTypes]);
+  const pick = (id: string) => setQuery({ q: query.q, entity: id });
   return <>
     <Problem error={view.error} onRetry={() => void view.refetch()} />
     {data && <>
@@ -151,23 +158,38 @@ function GraphSection({ base }: { base: string }) {
         {query.entity ? <Button size="small" onClick={() => setQuery({ q: query.q, entity: "" })}>清除选中</Button> : null}
         <span className="spacer" />
         <Typography.Text type="secondary">类型：</Typography.Text>
-        {Object.entries(data.nodeTypes).map(([name, count]) => <Tag key={name} bordered={false}>{name} {count}</Tag>)}
+        {Object.entries(data.nodeTypes).map(([name, count]) => <span key={name} className="type-key"><i style={{ background: colors[name] }} />{name} {count}</span>)}
         <Typography.Text type="secondary">关系：</Typography.Text>
         {Object.entries(data.relations).map(([name, count]) => <Tag key={name} bordered={false}>{name} {count}</Tag>)}
       </div>
+      <Problem error={whole.error} onRetry={() => void whole.refetch()} />
+      {whole.isSuccess && !graph ? <Typography.Paragraph type="secondary" style={{ margin: "0 16px 12px" }}>记忆服务的版本较旧，更新后这里会显示整张图。</Typography.Paragraph> : null}
+      {graph ? (graph.nodes.length
+        ? <div className="whole-graph-card">
+          <div className="whole-graph-head">
+            <strong>全图</strong>
+            <Typography.Text type="secondary">{graph.truncated
+              ? `共 ${data.nodes} 个实体、${data.edges} 条关系，图中是连接最多的 ${graph.nodes.length} 个实体。`
+              : "点一个实体，看它连着什么。"}</Typography.Text>
+            <Typography.Text type="secondary">滚轮缩放，拖动平移</Typography.Text>
+          </div>
+          <WholeGraph graph={graph} counts={data.nodeTypes} selected={query.entity} onSelect={pick} />
+        </div>
+        : <Empty description="图谱里还没有实体和关系" style={{ padding: 24 }} />) : null}
       {data.missing ? <Alert type="warning" showIcon message={`没有找到标识为 ${data.missing} 的实体`} style={{ margin: "0 16px 12px" }} /> : null}
+      {query.q && !data.entities.length ? <Empty description="没有匹配的实体" style={{ padding: 16 }} /> : null}
       {data.entities.length > 0 ? <ul className="memory-list">{data.entities.map(entity => (
-        <li key={entity.id} onClick={() => setQuery({ q: query.q, entity: entity.id })}>
+        <li key={entity.id} onClick={() => pick(entity.id)}>
           <span className="memory-tags"><Tag bordered={false}>{entity.label}</Tag><Tag bordered={false}>{entity.type}</Tag></span>
           <span className="memory-text"><Mono>{entity.id}</Mono></span>
           <span className="memory-when">看邻居</span>
         </li>
       ))}</ul> : null}
-      {!data.entities.length && !data.around ? <Empty description={query.q ? "没有匹配的实体" : "搜一个实体，看它连着什么"} style={{ padding: 24 }} /> : null}
+      {!query.q && !query.entity && !graph ? <Empty description="搜一个实体，看它连着什么" style={{ padding: 24 }} /> : null}
       {data.around ? <div className="graph-pane">
         <Typography.Title level={5} style={{ margin: "0 16px" }}>{data.around.center.label} 的邻居 <Typography.Text type="secondary">{data.around.edges.length} 条关系</Typography.Text></Typography.Title>
         <NeighborGraph around={data.around} />
-        <Table<GraphAround["edges"][number]> rowKey={(_, index) => String(index)} size="small" pagination={false}
+        <Table<GraphEdge> rowKey={(_, index) => String(index)} size="small" pagination={false}
           dataSource={data.around.edges}
           columns={[
             { title: "方向", dataIndex: "direction", width: 90, render: (direction: string) => direction === "out" ? "指出去" : "指进来" },
@@ -180,39 +202,74 @@ function GraphSection({ base }: { base: string }) {
   </>;
 }
 
-/** 选中实体在中间，邻居围成一圈；前 16 个在里圈，其余在外圈。 */
+/** 连到邻居的那条关系，加上邻居本身。邻居可能不在 around.nodes 里（被截掉了），这时只有标识。 */
+interface Neighbour { edge: GraphEdge; node: GraphNode }
+const RING_LIMIT = 8, FAN_LIMIT = 24;
+const shortName = (label: string) => (label.length > 14 ? `${label.slice(0, 13)}…` : label);
+
+/** 选中实体的直接关系。不超过 8 条时邻居围成一圈，关系名写在连线上；再多圈里会挤成一团，改成一列排开。 */
 function NeighborGraph({ around }: { around: GraphAround }) {
-  const width = 640, height = 300, cx = width / 2, cy = height / 2;
-  const nodes = around.nodes.slice(0, 32);
+  const center = around.center.id;
+  const known = new Map(around.nodes.map(node => [node.id, node]));
+  const rows: Neighbour[] = around.edges.map(edge => {
+    const id = edge.source === center ? edge.target : edge.source;
+    return { edge, node: known.get(id) ?? { id, label: id, type: "entity", props: {} } };
+  });
+  return rows.length <= RING_LIMIT ? <NeighbourRing around={around} rows={rows} /> : <NeighbourFan around={around} rows={rows} />;
+}
+
+function NeighbourRing({ around, rows }: { around: GraphAround; rows: Neighbour[] }) {
+  const width = 640, height = 300, cx = width / 2, cy = height / 2, radius = 96;
   const spot = (index: number): [number, number] => {
-    const inner = index < 16;
-    const count = inner ? Math.min(nodes.length, 16) : nodes.length - 16;
-    const offset = inner ? index : index - 16;
-    const radius = inner ? 98 : 138;
-    const angle = (2 * Math.PI * offset) / count - Math.PI / 2;
+    const angle = (2 * Math.PI * index) / rows.length - Math.PI / 2;
     return [cx + radius * Math.cos(angle), cy + radius * Math.sin(angle)];
   };
-  const places = new Map(nodes.map((node, index) => [node.id, spot(index)] as const));
-  const center = around.center.id;
-  const other = (edge: { source: string; target: string }) => edge.source === center ? edge.target : edge.source;
-  const edges = around.edges.filter(edge => places.has(other(edge)));
   return <svg className="neighbor-graph" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${around.center.label} 的邻居`}>
-    {edges.map((edge, index) => {
-      const [x, y] = places.get(other(edge))!;
+    {rows.map(({ edge }, index) => {
+      const [x, y] = spot(index), dx = (x - cx) / radius, dy = (y - cy) / radius;
+      const sx = cx + dx * 13, sy = cy + dy * 13, tx = x - dx * 10, ty = y - dy * 10;
       return <g key={index}>
-        <line x1={cx} y1={cy} x2={x} y2={y} />
-        <text className="is-label" x={(cx + x) / 2} y={(cy + y) / 2 - 4} textAnchor="middle">{edge.relation}</text>
+        <line x1={sx} y1={sy} x2={tx} y2={ty} />
+        {/* 关系名靠近邻居那一端：越往外，相邻两条线隔得越开，也不会压到中间的实体上。 */}
+        <text className="is-label" x={sx + (tx - sx) * 0.62} y={sy + (ty - sy) * 0.62} textAnchor="middle" dominantBaseline="central">{edge.relation}</text>
       </g>;
     })}
-    {nodes.map(node => {
-      const [x, y] = places.get(node.id)!;
+    {rows.map(({ node }, index) => {
+      const [x, y] = spot(index), side = (x - cx) / radius;
+      // 名称写在圈的外侧：在两侧的从实体往两边写，在上下的居中写在上面或下面。
+      const anchor = Math.abs(side) < 0.35 ? "middle" : side > 0 ? "start" : "end";
       return <g key={node.id}>
         <circle cx={x} cy={y} r={7} />
-        <text x={x} y={y + 20} textAnchor="middle">{node.label.length > 12 ? `${node.label.slice(0, 11)}…` : node.label}</text>
+        <text x={x + (anchor === "middle" ? 0 : side > 0 ? 16 : -16)} y={anchor === "middle" ? y + (y < cy ? -18 : 18) : y}
+          textAnchor={anchor} dominantBaseline="central">{shortName(node.label)}</text>
       </g>;
     })}
     <circle className="is-center" cx={cx} cy={cy} r={11} />
-    <text x={cx} y={cy - 17} textAnchor="middle">{around.center.label}</text>
+    <text x={cx} y={cy - 20} textAnchor="middle" dominantBaseline="central">{shortName(around.center.label)}</text>
+  </svg>;
+}
+
+/** 关系多的时候：选中的实体在左边，邻居在右边排成一列，每行写关系和对方。 */
+function NeighbourFan({ around, rows }: { around: GraphAround; rows: Neighbour[] }) {
+  const shown = rows.slice(0, FAN_LIMIT), rowHeight = 26, width = 640;
+  const height = Math.max(120, shown.length * rowHeight + 40), middle = height / 2, x0 = 170, x1 = 380;
+  const rowY = (index: number) => 26 + index * rowHeight;
+  return <svg className="neighbor-graph" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${around.center.label} 的邻居`}>
+    {shown.map(({ edge }, index) => {
+      const y = rowY(index), outward = edge.source === around.center.id;
+      return <line key={index} x1={outward ? x0 + 13 : x1 - 10} y1={outward ? middle : y} x2={outward ? x1 - 10 : x0 + 13} y2={outward ? y : middle} />;
+    })}
+    {shown.map(({ edge, node }, index) => {
+      const y = rowY(index), arrow = edge.source === around.center.id ? "→ " : "← ";
+      return <g key={index}>
+        <circle cx={x1} cy={y} r={6} />
+        <text className="is-label" x={x1 + 16} y={y} dominantBaseline="central">{arrow}{edge.relation}</text>
+        <text x={x1 + 16 + textWidth(`${arrow}${edge.relation}`, 11) + 12} y={y} dominantBaseline="central">{shortName(node.label)}</text>
+      </g>;
+    })}
+    <circle className="is-center" cx={x0} cy={middle} r={11} />
+    <text x={x0 - 18} y={middle} textAnchor="end" dominantBaseline="central">{shortName(around.center.label)}</text>
+    {rows.length > shown.length ? <text className="is-label" x={x1 + 16} y={rowY(shown.length)} dominantBaseline="central">还有 {rows.length - shown.length} 条，见下面的列表</text> : null}
   </svg>;
 }
 

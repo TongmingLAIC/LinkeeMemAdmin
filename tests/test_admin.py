@@ -67,7 +67,8 @@ class EngineHandler(BaseHTTPRequestHandler):
                     }
                 )
                 return
-            self._json({"dimension": name, "workspace": workspace, "q": query.get("q", [""])[0], "entity": query.get("entity", [""])[0]})
+            self._json({"dimension": name, "workspace": workspace, "q": query.get("q", [""])[0], "entity": query.get("entity", [""])[0],
+                        "full": query.get("full", [""])[0]})
             return
         if path == "/admin/memories":
             self.server.last_memories_query = parse_qs(parsed.query)
@@ -431,7 +432,9 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(self.call("GET", "/api/workspaces")[1]["items"][0]["memories"], 3)
         self.assertEqual(self.call("GET", "/api/overview")[1]["workspaces"][0]["memories"], 3)
         status, graph = self.call("GET", "/api/workspaces/alpha/view/graph?q=%E5%BC%A0&entity=e1")
-        self.assertEqual((graph["dimension"], graph["q"], graph["entity"]), ("graph", "张", "e1"))
+        self.assertEqual((graph["dimension"], graph["q"], graph["entity"], graph["full"]), ("graph", "张", "e1", ""))
+        # 画全图时要整张图的实体和关系；full 原样转给记忆服务，没传时不带这个参数。
+        self.assertEqual(self.call("GET", "/api/workspaces/alpha/view/graph?full=1")[1]["full"], "1")
         self.assertEqual(self.call("GET", "/api/workspaces/alpha/view/nope")[0], 404)
         self.assertEqual(self.call("POST", "/api/workspaces/alpha/view/overview")[0], 404)
         self.assertEqual(self.call("GET", "/api/workspaces/nope/view/overview")[0], 404)
@@ -441,6 +444,7 @@ class ApiFlowTests(unittest.TestCase):
         self.call("PUT", "/api/settings", {"engineUrl": f"http://127.0.0.1:{self.engine.server_address[1]}", "adminToken": TOKEN})
         status, knowledge = self.call("GET", "/api/personal/view/kb")
         self.assertEqual((status, knowledge["workspace"]), (200, "shared"))
+        self.assertEqual(self.call("GET", "/api/personal/view/graph?full=1")[1]["full"], "1")
         self.assertEqual(self.call("GET", "/api/personal/view/nope")[0], 404)
         self.assertEqual(self.call("GET", "/api/workspaces/alpha/view/kb")[0], 200)
         # 沉淀时机是进程级的设置，个人模式也能改，同样记进操作记录。
