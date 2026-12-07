@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Button } from "antd";
-import { Maximize2, Minus, Plus } from "lucide-react";
+import { Button, Typography } from "antd";
+import { ChevronDown, ChevronUp, Maximize2, Minus, Plus } from "lucide-react";
 import type { WholeGraph as WholeGraphData } from "../api/types";
 import { edgePoint, GRAPH_HEIGHT, GRAPH_WIDTH, layoutGraph, nodeLabel, typeColors, type EdgeLabel, type LaidEdge } from "./graphLayout";
 
@@ -144,5 +144,40 @@ export function WholeGraph({ graph, counts, selected, onSelect }: Props) {
         })}
       </g>
     </svg>
+  </div>;
+}
+
+interface CardProps {
+  graph: WholeGraphData;
+  /** 库里一共有多少实体、关系。图被截短时写在说明里。 */
+  total: { nodes: number; edges: number };
+  counts: Record<string, number>;
+  selected: string;
+  onSelect: (id: string) => void;
+  /** 折叠状态由图谱页拿着：搜索和选实体会让下面这一块整块重建，记在面板自己身上会一选实体就展开。 */
+  folded: boolean;
+  onFold: (folded: boolean) => void;
+}
+
+/**
+ * 图谱页的「全图」面板，默认展开，可以收起。收起只是不显示，图还留着，展开后不用重画，
+ * 缩放、平移的位置和收起前一样。
+ */
+export function WholeGraphCard({ graph, total, counts, selected, onSelect, folded, onFold }: CardProps) {
+  const body = useId();
+  return <div className="whole-graph-card">
+    <div className="whole-graph-head">
+      <strong>全图</strong>
+      <Typography.Text type="secondary">{graph.truncated
+        ? `共 ${total.nodes} 个实体、${total.edges} 条关系，图中是连接最多的 ${graph.nodes.length} 个实体。`
+        : "点一个实体，看它连着什么。"}</Typography.Text>
+      <span className="spacer" />
+      {folded ? null : <Typography.Text type="secondary">滚轮缩放，拖动平移</Typography.Text>}
+      <Button size="small" type="text" className="whole-graph-toggle" aria-expanded={!folded} aria-controls={body}
+        icon={folded ? <ChevronDown /> : <ChevronUp />} onClick={() => onFold(!folded)}>{folded ? "展开" : "收起"}</Button>
+    </div>
+    <div id={body} className="whole-graph-fold" hidden={folded}>
+      <WholeGraph graph={graph} counts={counts} selected={selected} onSelect={onSelect} />
+    </div>
   </div>;
 }

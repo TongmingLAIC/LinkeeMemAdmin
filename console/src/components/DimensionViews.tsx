@@ -4,7 +4,7 @@ import { Alert, App, Button, Collapse, Descriptions, Empty, Input, InputNumber, 
 import { ApiError, send } from "../api/client";
 import { deviceTypeLabel, type DbView, type DeviceItem, type DevicesView, type DreamView, type EvolutionView, type GraphEdge, type GraphNode, type GraphView, type KbView, type ShortcutsView, type SkillsView } from "../api/types";
 import { textWidth, typeColors } from "./graphLayout";
-import { WholeGraph } from "./WholeGraph";
+import { WholeGraphCard } from "./WholeGraph";
 import { errorText, formatTime, LoadError, Mono, relativeTime, useAdmin, useSession } from "./common";
 
 const SECTIONS = [["devices", "接入设备"], ["kb", "知识库"], ["db", "数据表"], ["graph", "图谱"], ["shortcuts", "常用语与沉淀"], ["skills", "技能"]];
@@ -132,8 +132,10 @@ function DbSection({ base }: { base: string }) {
   </>;
 }
 
-function GraphSection({ base }: { base: string }) {
-  const [query, setQuery] = useState({ q: "", entity: "" });
+  function GraphSection({ base }: { base: string }) {
+    const [query, setQuery] = useState({ q: "", entity: "" });
+    // 全图收起没收起记在这里：下面那一块在搜索、选实体时会整块重建，记在面板自己身上会一选实体就展开。
+    const [folded, setFolded] = useState(false);
   const search = new URLSearchParams();
   if (query.q) search.set("q", query.q);
   if (query.entity) search.set("entity", query.entity);
@@ -165,16 +167,8 @@ function GraphSection({ base }: { base: string }) {
       <Problem error={whole.error} onRetry={() => void whole.refetch()} />
       {whole.isSuccess && !graph ? <Typography.Paragraph type="secondary" style={{ margin: "0 16px 12px" }}>记忆服务的版本较旧，更新后这里会显示整张图。</Typography.Paragraph> : null}
       {graph ? (graph.nodes.length
-        ? <div className="whole-graph-card">
-          <div className="whole-graph-head">
-            <strong>全图</strong>
-            <Typography.Text type="secondary">{graph.truncated
-              ? `共 ${data.nodes} 个实体、${data.edges} 条关系，图中是连接最多的 ${graph.nodes.length} 个实体。`
-              : "点一个实体，看它连着什么。"}</Typography.Text>
-            <Typography.Text type="secondary">滚轮缩放，拖动平移</Typography.Text>
-          </div>
-          <WholeGraph graph={graph} counts={data.nodeTypes} selected={query.entity} onSelect={pick} />
-        </div>
+        ? <WholeGraphCard graph={graph} total={{ nodes: data.nodes, edges: data.edges }} counts={data.nodeTypes} selected={query.entity} onSelect={pick}
+          folded={folded} onFold={setFolded} />
         : <Empty description="图谱里还没有实体和关系" style={{ padding: 24 }} />) : null}
       {data.missing ? <Alert type="warning" showIcon message={`没有找到标识为 ${data.missing} 的实体`} style={{ margin: "0 16px 12px" }} /> : null}
       {query.q && !data.entities.length ? <Empty description="没有匹配的实体" style={{ padding: 16 }} /> : null}
