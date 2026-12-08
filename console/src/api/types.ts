@@ -75,6 +75,16 @@ export interface WorkspaceDetail {
 export interface Experience {
   id: string; name?: string; description?: string; person?: string; status?: string; layer?: Layer;
   excerpt?: string; content?: string; scripts?: unknown[]; references?: unknown[]; recordStatus?: string; createdAt?: number;
+  /** 修订关系：这一版替换了哪一版，之后哪一版接着替换了它。 */
+  supersedes?: string; replacedBy?: string;
+  /** 通过时发布成的团队技能的名字。 */
+  skillName?: string;
+}
+
+/** 通过一条经验后管理平台的回答。skill 说明有没有同时发布成团队技能；记忆服务的版本较旧时没有这一项。 */
+export interface ApproveResult {
+  ok: boolean; id?: string; status?: string; layer?: Layer;
+  skill?: { published: boolean; name?: string; reason?: string; skipped?: boolean };
 }
 
 export interface Created { jti: string; token: string; exp: number }

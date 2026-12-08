@@ -47,8 +47,16 @@ class EngineClient:
     def experience(self, workspace: str, item_id: str) -> dict[str, Any]:
         return self._send("GET", f"/admin/experience?workspace={quote(workspace)}&id={quote(item_id)}")
 
-    def approve(self, workspace: str, item_id: str) -> None:
-        self._send("POST", "/admin/experiences/approve", {"workspace": workspace, "id": item_id})
+    def approve(self, workspace: str, item_id: str, *, publish_skill: bool = True) -> dict[str, Any]:
+        """评测通过。返回记忆服务的回答，其中 skill 说明有没有同时发布成团队技能、叫什么、没发布成的原因。
+
+        publishSkill 缺省为 true。记忆服务的版本较旧时它不认这个字段，回答里也没有 skill。
+        """
+        return self._send(
+            "POST",
+            "/admin/experiences/approve",
+            {"workspace": workspace, "id": item_id, "publishSkill": publish_skill},
+        )
 
     def update_experience(self, workspace: str, item_id: str, content: str, name: str, description: str) -> dict[str, Any]:
         return self._send(

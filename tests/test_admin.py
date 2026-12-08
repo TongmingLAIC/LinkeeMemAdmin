@@ -101,6 +101,10 @@ class EngineHandler(BaseHTTPRequestHandler):
             self.server.policy_revoked = payload.get("revoked") or []
             self._json({"grants": self.server.policy_grants, "revoked": self.server.policy_revoked})
             return
+        if path == "/admin/experiences/approve" and getattr(self.server, "approve_reply", None) is not None:
+            # 较新的记忆服务会说明有没有同时发布成技能。
+            self._json(self.server.approve_reply)
+            return
         self._json({"ok": True, "content": payload.get("content", ""), "recordStatus": "archived" if path.endswith("/archive") else "active"})
 
     def do_PUT(self) -> None:
@@ -405,6 +409,35 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(self.store.members("alpha")[0]["person"], "lisi")
         self.assertEqual(self.store.grants("alpha"), [])
         self.assertEqual(self.store.clients("alpha"), [])
+
+    def test_passing_an_experience_publishes_a_skill_unless_told_not_to(self):
+        self.signIn()
+        self.call("POST", "/api/workspaces", {"name": "alpha"})
+
+        def forwarded() -> list[dict]:
+            return [payload for path, payload in self.engine.calls if path == "/admin/experiences/approve"]
+
+        reply = {"id": "exp-1", "status": "approved", "layer": "team", "skill": {"published": True, "name": "deploy-service"}}
+        self.engine.approve_reply = reply
+        # 不带请求体：默认通过的同时写进团队技能库，记忆服务说的技能名带给页面。
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/experiences/exp-1/approve"), (200, {**reply, "ok": True}))
+        self.assertEqual(forwarded(), [{"workspace": "alpha", "id": "exp-1", "publishSkill": True}])
+
+        self.engine.approve_reply = {"id": "exp-1", "status": "approved", "layer": "team", "skill": {"published": False, "skipped": True}}
+        self.call("POST", "/api/workspaces/alpha/experiences/exp-1/approve", {"publishSkill": False})
+        self.assertIs(forwarded()[-1]["publishSkill"], False)
+
+        # 技能没写成：经验照常通过，原因原样带给操作员。
+        self.engine.approve_reply = {"id": "exp-1", "status": "approved", "layer": "team", "skill": {"published": False, "reason": "OSError: 磁盘已满"}}
+        _status, body = self.call("POST", "/api/workspaces/alpha/experiences/exp-1/approve")
+        self.assertEqual((body["status"], body["skill"]), ("approved", {"published": False, "reason": "OSError: 磁盘已满"}))
+        self.assertIs(forwarded()[-1]["publishSkill"], True)
+
+        # 版本较旧的记忆服务不认这个字段，回答里没有 skill：平台照常回 ok。
+        self.engine.approve_reply = None
+        _status, body = self.call("POST", "/api/workspaces/alpha/experiences/exp-1/approve")
+        self.assertEqual(body["ok"], True)
+        self.assertNotIn("skill", body)
 
     def test_engine_errors_become_502(self):
         _status, body = self.call("POST", "/api/setup", {"username": "admin", "password": "password-1"})

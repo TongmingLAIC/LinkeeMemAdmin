@@ -329,9 +329,10 @@ def _workspace_route(
         store.audit(operator, "修改经验", f"{name}/{parts[1]}")
         return 200, updated
     if len(parts) == 3 and parts[0] == "experiences" and parts[2] == "approve" and method == "POST":
-        app.engine().approve(name, parts[1])
+        # 不带请求体（旧的控制台）或者明确写 true：通过的同时写进团队技能库；只有明确写 false 才只通过。
+        approved = app.engine().approve(name, parts[1], publish_skill=body.get("publishSkill", True) is not False)
         store.audit(operator, "通过经验", f"{name}/{parts[1]}")
-        return 200, {"ok": True}
+        return 200, {**approved, "ok": True}
     if len(parts) == 3 and parts[0] == "experiences" and parts[2] == "reject" and method == "POST":
         app.engine().reject_experience(name, parts[1])
         store.audit(operator, "驳回经验", f"{name}/{parts[1]}")
