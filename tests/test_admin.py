@@ -40,6 +40,18 @@ class EngineHandler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         path = parsed.path
+        if path.startswith(("/admin/tidy/", "/admin/conflict", "/admin/departures/")):
+            self.server.governance_query = parse_qs(parsed.query)
+            if path.endswith("/export"):
+                raw = b'{"id":"m1"}\n{"id":"m2"}\n'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            self._json({"items": [], "groups": [], "id": "c"})
+            return
         if path in {"/admin/events", "/admin/event"}:
             self.server.event_query = parse_qs(parsed.query)
             self._json({"events": []})
@@ -125,6 +137,9 @@ class EngineHandler(BaseHTTPRequestHandler):
             self.server.policy_grants = payload.get("grants") or []
             self.server.policy_revoked = payload.get("revoked") or []
             self._json({"grants": self.server.policy_grants, "revoked": self.server.policy_revoked})
+            return
+        if path == "/admin/departures" and getattr(self.server, "reject_departure", False):
+            self._json({"error": "temporary"}, 503)
             return
         if path == "/admin/experiences/approve" and getattr(self.server, "approve_reply", None) is not None:
             # 较新的记忆服务会说明有没有同时发布成技能。
@@ -500,6 +515,41 @@ class ApiFlowTests(unittest.TestCase):
                     self.assertEqual((person["display_name"], len(person["memberships"])), ("甲", 2))
                     self.assertEqual(store.member(6)["display_name"], "乙")
             self.assertTrue(path.with_suffix(".before-cross-clients.sqlite").exists())
+
+    def test_governance_proxies_and_retryable_departure(self):
+        self.signIn()
+        self.call("POST", "/api/workspaces", {"name": "alpha"})
+        base = "/api/workspaces/alpha"
+        for person in ("alex", "new-owner"):
+            self.call("POST", base + "/members", {"person": person})
+        self.engine.version = "0.5.0"
+        self.assertEqual(self.call("GET", base + "/conflicts")[0], 409)
+        self.assertFalse(self.call("GET", "/api/overview")[1]["engine"]["governanceControls"])
+        self.engine.version = "0.6.0"
+        self.assertTrue(self.call("GET", "/api/overview")[1]["engine"]["governanceControls"])
+        for path in ("tidy/status", "tidy/proposals", "conflicts", "conflict", "conflicts/stats"):
+            self.assertEqual(self.call("GET", base + "/" + path + "?workspace=x&project=A&cursor=n&id=c")[0], 200)
+            self.assertEqual(self.engine.governance_query["workspace"], ["alpha"])
+        for path in ("tidy/run", "tidy/proposals/apply", "tidy/proposals/dismiss", "tidy/proposals/undo",
+                     "conflicts/resolve", "conflicts/dismiss", "conflicts/undo"):
+            body = {"id": "c", "action": "pick", "winner": "m"}
+            self.assertEqual(self.call("POST", base + "/" + path, {**body, "workspace": "x"})[0], 200)
+            self.assertEqual(self.engine.calls[-1], ("/admin/" + path, {**body, "workspace": "alpha"}))
+        self.engine.reject_departure = True
+        self.assertEqual(self.call("POST", base + "/departures", {"person": "alex"})[0], 502)
+        self.assertIn("alex", [m["person"] for m in self.store.members("alpha")])
+        self.engine.reject_departure = False
+        self.assertEqual(self.call("POST", base + "/departures", {"person": "alex"})[0], 200)
+        self.assertEqual(self.engine.calls[-1], ("/admin/departures", {"workspace": "alpha", "person": "alex"}))
+        self.assertEqual([m["person"] for m in self.store.members("alpha")], ["new-owner"])
+        self.assertEqual(self.call("GET", base + "/departures/export?person=alex")[1]["jsonl"], '{"id":"m1"}\n{"id":"m2"}\n')
+        self.assertEqual(self.call("POST", base + "/departures/transfer", {"person": "alex", "to": "outsider"})[0], 400)
+        self.assertEqual(self.call("POST", base + "/departures/transfer", {"person": "alex", "to": "new-owner"})[0], 200)
+        self.assertEqual(self.call("POST", base + "/departures/purge", {"person": "alex"})[0], 200)
+        self.engine.mode, self.engine.profile = "personal", "desk"
+        self.assertEqual(self.call("GET", "/api/personal/conflict?id=c&workspace=other")[0], 200)
+        self.assertEqual(self.engine.governance_query["workspace"], ["desk"])
+        self.assertEqual(self.call("GET", "/api/personal/departures/export?person=alex")[0], 404)
 
     def test_events_and_recall_defaults_follow_engine_and_workspace(self):
         self.signIn()

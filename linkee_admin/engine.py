@@ -8,6 +8,13 @@ from urllib.parse import quote, urlencode, urlparse
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 
+# 管理台和记忆服务共享这份白名单；其余路径不能由浏览器拼接后转发。
+GOVERNANCE_GET = frozenset({"tidy/status", "tidy/proposals", "conflicts", "conflict", "conflicts/stats", "departures/export"})
+GOVERNANCE_POST = frozenset({"tidy/run", "tidy/proposals/apply", "tidy/proposals/dismiss", "tidy/proposals/undo",
+                             "conflicts/resolve", "conflicts/dismiss", "conflicts/undo",
+                             "departures", "departures/transfer", "departures/purge"})
+
+
 class EngineError(Exception):
     pass
 
@@ -48,7 +55,7 @@ class EngineClient:
         self, method: str, resource: str, workspace: str, body: dict[str, Any],
         *, query: dict[str, list[str]] | None = None,
     ) -> dict[str, Any]:
-        if resource not in {"projects", "terms", "terms/import", "terms/delete", "private-audit",
+        if resource not in GOVERNANCE_GET | GOVERNANCE_POST and resource not in {"projects", "terms", "terms/import", "terms/delete", "private-audit",
                             "records", "records/archive", "shares", "shares/approve", "shares/reject", "events", "event"}:
             raise ValueError("不支持的管理接口")
         if method == "GET":
@@ -166,7 +173,7 @@ class EngineClient:
             raise EngineError("还没有填写记忆服务地址")
         opened, session = self._mcp(token, "", {
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "linkee-admin", "version": "0.5.0"}},
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "linkee-admin", "version": "0.6.0"}},
         })
         if "error" in opened:
             raise EngineError(f"记忆服务拒绝连接：{opened['error'].get('message', '')}")
@@ -220,6 +227,8 @@ class EngineClient:
         try:
             with _open_url(request, timeout=5) as response:
                 raw = response.read()
+                if path.startswith("/admin/departures/export?"):
+                    return {"jsonl": raw.decode("utf-8")}
         except HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
             error = EngineNotFound if exc.code == 404 else EngineError

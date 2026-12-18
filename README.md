@@ -159,6 +159,8 @@ With LinkeeMem 0.1.2 or later, open “库设置” in a team or personal librar
 
 With LinkeeMem 0.2.0 or later, use “项目” to manage project members and owners. In “跨人阅读”, limit a grant by project, memory type or expiration and record a reason. In “操作记录”, filter by “管理员读取私有记忆” to see the last 200 private reads for a team. Team and personal libraries support glossary editing, Excel and CSV imports and optional industry packs under “术语”. See the [upgrade notes](docs/升级说明.md).
 
+With LinkeeMem 0.6.0 or later, review tidy proposals and conflicts in a library, compare source evidence, submit a decision or undo it from history. Team operators can archive a departing member's records, export them as JSONL, transfer them to another team member or purge them.
+
 With LinkeeMem 0.5.0 or later, browse events in a library, look up an order or tracking number, and read the source records in time order. Library settings let you choose the default recall content. The initial selection is memory only.
 
 With LinkeeMem 0.4.0 or later, open the records list in a team or personal library to filter by owner, source and date, page through results and archive selected records. In team libraries, use the share review tab to approve or reject a request to publish a personal memory to the team.

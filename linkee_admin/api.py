@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote
 
-from linkee_admin.engine import EngineError, EngineNotFound
+from linkee_admin.engine import EngineError, EngineNotFound, GOVERNANCE_GET, GOVERNANCE_POST
 from linkee_admin.store import ROLES
 
 if TYPE_CHECKING:
@@ -180,6 +180,9 @@ def _workspace_route(
         member = _member_in(store, name, _int(parts[1], "成员"))
         revoked = _revoke_live(app, store, store.live_issued(name, person=member["person"]))
         dropped = _drop_grants(app, store, name, member["person"])
+        engine = app.engine()
+        if _supports(engine.version(), (0, 6, 0)):
+            engine.library_resource("POST", "departures", name, {"person": member["person"]})
         for client in store.clients(name):
             if client["member_id"] == member["id"]:
                 store.delete_client(client["id"])
@@ -363,7 +366,10 @@ def _supports(version: str | None, minimum: tuple[int, int, int]) -> bool:
 
 
 def _library_action(parts: list[str], method: str) -> bool:
-    if ("/".join(parts), method) in {
+    resource = "/".join(parts)
+    if (method == "GET" and resource in GOVERNANCE_GET) or (method == "POST" and resource in GOVERNANCE_POST):
+        return True
+    if (resource, method) in {
         ("terms", "GET"), ("terms", "POST"), ("terms/import", "POST"), ("terms/delete", "POST"),
         ("projects", "GET"), ("projects", "PUT"), ("private-audit", "GET"),
         ("events", "GET"), ("event", "GET"),
@@ -387,6 +393,9 @@ def _library_route(
     engine = app.engine()
     version = engine.version()
     resource = "/".join(parts)
+    governance = resource in GOVERNANCE_GET or resource in GOVERNANCE_POST
+    if governance and not _supports(version, (0, 6, 0)):
+        raise ApiError(409, "此操作需要 LinkeeMem 0.6.0 或以上版本")
     event_feature = parts[0] in {"events", "event"}
     if event_feature and not _supports(version, (0, 5, 0)):
         raise ApiError(409, "事件浏览需要 LinkeeMem 0.5.0 或以上版本")
@@ -400,13 +409,32 @@ def _library_route(
         raise ApiError(409, "此操作需要 LinkeeMem 0.1.2 或以上版本，请检查记忆服务连接")
     status = engine.status()
     if name is None:
-        if parts[0] in {"projects", "private-audit", "shares"}:
+        if parts[0] in {"projects", "private-audit", "shares", "departures"}:
             raise ApiError(404, "请在团队里管理此项目")
         if status.get("mode") != "personal":
             raise ApiError(400, "请在当前团队里管理记忆")
         name = str(status.get("profile") or "shared")
     elif status.get("mode") != "enterprise":
         raise ApiError(400, "请到当前记忆库操作")
+    if governance:
+        keys = ("kind", "layer", "project", "status", "cursor", "detector", "sort", "id", "person")
+        filters = {key: query[key] for key in keys if key in query}
+        if resource == "departures":
+            # 离职必须走本地吊销与移出流程，同步到记忆服务后才删除本地成员。
+            member = next((m for m in app.store.members(name) if m["person"] == _text(body, "person")), None)
+            if not member:
+                raise ApiError(404, "请选择当前团队中的成员")
+            with app.access_lock:
+                return _workspace_route(handler, operator, "DELETE", {"name": name}, f"/members/{member['id']}", {}, {})
+        if resource == "departures/transfer":
+            person, target = _text(body, "person"), _text(body, "to")
+            if target == person or target not in {m["person"] for m in app.store.members(name)}:
+                raise ApiError(400, "请将资料转交给当前团队另一位成员")
+        payload = {key: body[key] for key in ("id", "action", "winner", "content", "to", "scopes", "person") if key in body}
+        result = engine.library_resource(method, resource, name, payload, query=filters)
+        if method == "POST" or resource == "departures/export":
+            app.store.audit(operator, "资料治理 " + resource, name)
+        return 200, result
     if event_feature:
         keys = ("cursor", "between") if resource == "events" else ("id", "key", "cursor")
         params = {key: query[key] for key in keys if key in query}
@@ -562,6 +590,7 @@ def _engine_status(handler: "Handler", *, include_version: bool = True) -> dict[
             "version": version,
             "libraryControls": _supports(version, (0, 1, 2)),
             "projectControls": _supports(version, (0, 2, 0)),
+            "governanceControls": _supports(version, (0, 6, 0)),
             "eventControls": _supports(version, (0, 5, 0)),
             "recordControls": _supports(version, (0, 4, 0)),
             "personalExperiences": _supports(version, (0, 1, 1)),
@@ -582,6 +611,7 @@ def _engine_status(handler: "Handler", *, include_version: bool = True) -> dict[
         "version": version,
         "libraryControls": _supports(version, (0, 1, 2)),
         "projectControls": _supports(version, (0, 2, 0)),
+        "governanceControls": _supports(version, (0, 6, 0)),
         "crossControls": _supports(version, (0, 3, 0)),
         "eventControls": _supports(version, (0, 5, 0)),
         "recordControls": _supports(version, (0, 4, 0)),

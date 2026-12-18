@@ -7,7 +7,7 @@ export type EngineMode = "personal" | "enterprise";
 
 export interface EngineStatus {
   url: string; hasToken: boolean; ok: boolean; message?: string; grants?: number; revoked?: number; reconciled?: boolean;
-  mode?: EngineMode; profile?: string; version?: string | null; personalExperiences?: boolean; libraryControls?: boolean; projectControls?: boolean; crossControls?: boolean; recordControls?: boolean; eventControls?: boolean;
+  mode?: EngineMode; profile?: string; version?: string | null; personalExperiences?: boolean; libraryControls?: boolean; projectControls?: boolean; crossControls?: boolean; recordControls?: boolean; eventControls?: boolean; governanceControls?: boolean;
 }
 
 export type RecallInclude = "memory" | "records" | "events" | "evidence";
@@ -74,6 +74,16 @@ export interface Grant {
   projects?: string[]; kinds?: string[]; expires_at?: number; reason?: string;
 }
 export interface Project { title: string; owner: string; members: string[] }
+export interface GovernanceProposal {
+  id: string; kind: string; layer: string; project: string; person: string; status: string;
+  reason: string; detector: string; created_at: number; targets: string[]; support?: number;
+  payload?: { suggestion?: { winner: string; reason: string } };
+}
+export interface ProposalList { items: GovernanceProposal[]; cursor?: string | null }
+export interface ConflictDetail extends GovernanceProposal {
+  items: { id: string; content: string; person: string; layer: string; project: string; occurredAt: number; origin: string;
+    support: number; recallCount: number; evidence?: { source_kind: string; source_ref: string; locator?: string; text?: string }[] }[];
+}
 export interface LibraryEvent {
   id: string; keys: { kind: string; value: string }[]; start: number; end: number;
   person?: string; project?: string; memberCount?: number; more?: number;

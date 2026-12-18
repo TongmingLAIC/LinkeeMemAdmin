@@ -8,6 +8,8 @@ import { DimensionViews } from "../components/DimensionViews";
 import { ByDayBars, countLabel, emptyFilters, FacetBar, KindStrip, MemoryList, memoryQuery, ShareBar, type MemoryFilters } from "../components/MemoryFacets";
 import { TermsPage } from "./EnterprisePages";
 import { ExperiencesTab } from "./WorkspaceDetailPage";
+import { GovernancePage } from "./GovernancePage";
+import { GovernanceSettings } from "./GovernanceSettings";
 import { EventsPage } from "./EventsPage";
 import { RecordsPage } from "./RecordsPages";
 import { LibrarySettingsPage } from "./LibrarySettingsPage";
@@ -38,6 +40,11 @@ export function PersonalMemoryPage() {
       {engine.projectControls && <Collapse destroyOnHidden items={[{
         key: "terms", label: "术语", children: <TermsPage base="/api/personal" />,
       }]} />}
+      {engine.governanceControls && <Collapse destroyOnHidden items={[
+        { key: "tidy", label: "整理建议", children: <GovernancePage base="/api/personal" /> },
+        { key: "conflicts", label: "冲突与历史", children: <GovernancePage base="/api/personal" conflicts /> },
+        { key: "governance-settings", label: "治理设置", children: <GovernanceSettings base="/api/personal" /> },
+      ]} />}
       {engine.eventControls && <Collapse destroyOnHidden items={[{
         key: "events", label: "事件", children: <EventsPage base="/api/personal" />,
       }]} />}

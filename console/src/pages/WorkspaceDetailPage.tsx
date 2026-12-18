@@ -9,12 +9,15 @@ import { errorText, formatTime, LoadError, Mono, Page, PageHeader, relativeTime,
 import { IssueTokenModal } from "../components/TokenModals";
 import { DimensionViews } from "../components/DimensionViews";
 import { ProjectsPage, TermsPage } from "./EnterprisePages";
+import { DeparturesPage } from "./DeparturesPage";
+import { GovernancePage } from "./GovernancePage";
+import { GovernanceSettings } from "./GovernanceSettings";
 import { EventsPage } from "./EventsPage";
 import { RecordsPage, SharesPage } from "./RecordsPages";
 import { LibrarySettingsPage } from "./LibrarySettingsPage";
 import { MemberMemoryTab, TeamMemoryTab } from "./MemoryTab";
 
-type TabKey = "team-memory" | "member-memory" | "resources" | "members" | "clients" | "tokens" | "grants" | "experiences" | "settings" | "projects" | "terms" | "records" | "shares" | "events";
+type TabKey = "team-memory" | "member-memory" | "resources" | "members" | "clients" | "tokens" | "grants" | "experiences" | "settings" | "projects" | "terms" | "records" | "shares" | "events" | "tidy" | "conflicts" | "departures";
 const TABS: TabKey[] = ["team-memory", "member-memory", "resources", "members", "clients", "tokens", "grants", "experiences"];
 
 export function WorkspaceDetailPage() {
@@ -29,6 +32,7 @@ export function WorkspaceDetailPage() {
   const expanded = engine?.projectControls && engine.mode === "enterprise";
   const requested = params.get("tab") as TabKey | null;
   const tab: TabKey = requested === "settings" && controls ? "settings"
+    : engine?.governanceControls && engine.mode === "enterprise" && (requested === "conflicts" || requested === "tidy" || requested === "departures") ? requested
     : requested === "events" && engine?.eventControls && engine.mode === "enterprise" ? "events"
     : engine?.recordControls && engine.mode === "enterprise" && (requested === "records" || requested === "shares") ? requested
     : expanded && (requested === "terms" || requested === "projects") ? requested
@@ -73,7 +77,7 @@ export function WorkspaceDetailPage() {
         { key: "member-memory", label: "成员记忆", children: data?.members.length
           ? <MemberMemoryTab base={base} members={data.members} active={tab === "member-memory"} person={person} onPick={pickPerson} /> : needMembers },
         { key: "resources", label: "资料", children: <DimensionViews base={base} /> },
-        { key: "members", label: `成员 ${data ? data.members.length : ""}`, children: <MembersTab base={base} data={data} loading={detail.isLoading} /> },
+        { key: "members", label: `成员 ${data ? data.members.length : ""}`, children: <MembersTab governance={engine?.governanceControls} base={base} data={data} loading={detail.isLoading} /> },
         { key: "clients", label: `接入端 ${data ? data.clients.length : ""}`, children: <ClientsTab base={base} data={data} loading={detail.isLoading} onIssue={setIssuing} /> },
         { key: "tokens", label: `令牌 ${data ? data.tokens.length : ""}`, children: <TokensTab base={base} data={data} loading={detail.isLoading} onGoClients={() => setTab("clients")} /> },
         { key: "grants", label: `跨人阅读 ${data ? data.grants.length : ""}`, children: <GrantsTab scoped={expanded} base={base} data={data} loading={detail.isLoading} /> },
@@ -85,6 +89,15 @@ export function WorkspaceDetailPage() {
         ...(engine?.recordControls && engine.mode === "enterprise" ? [
           { key: "records", label: "记录", children: <RecordsPage key={base} base={base} /> },
           { key: "shares", label: "共享审批", children: <SharesPage base={base} /> },
+        ] : []),
+        ...(engine?.governanceControls && engine.mode === "enterprise" ? [
+          { key: "tidy", label: "整理建议", children: <GovernancePage key={base} base={base} /> },
+          { key: "conflicts", label: "冲突", children: <Tabs key={base} items={[
+            { key: "cases", label: "冲突与历史", children: <GovernancePage base={base} conflicts /> },
+            { key: "config", label: "治理设置", children: <GovernanceSettings base={base} /> },
+            { key: "owners", label: "项目负责人", children: <ProjectsPage base={base} members={data?.members ?? []} /> },
+          ]} /> },
+          { key: "departures", label: "离职处理", children: <DeparturesPage key={base} base={base} members={data?.members ?? []} /> },
         ] : []),
         ...(engine?.eventControls && engine.mode === "enterprise" ? [{ key: "events", label: "事件", children: <EventsPage key={base} base={base} /> }] : []),
         ...(controls ? [{ key: "settings", label: "库设置", children: <LibrarySettingsPage key={base} base={base} eventControls={engine?.eventControls} /> }] : []),
@@ -120,7 +133,7 @@ interface ClientValues {
   device_type?: DeviceType | ""; device_id?: string; device_name?: string; device_platform?: string; device_layer?: DeviceLayer;
 }
 
-function MembersTab({ base, data, loading }: TabProps) {
+function MembersTab({ base, data, loading, governance }: TabProps & { governance?: boolean }) {
   const [adding, setAdding] = useState(false), [clientFor, setClientFor] = useState<Member>(), [editing, setEditing] = useState<Member>();
   const [role, setRole] = useState<Role>("member");
   const [form] = Form.useForm<MemberValues>();
@@ -143,7 +156,7 @@ function MembersTab({ base, data, loading }: TabProps) {
         { title: "", key: "actions", width: 230, render: (_, row) => <Space size={0}>
           <Button type="link" size="small" onClick={() => { setEditing(row); setRole(row.role); }}>改角色</Button>
           <Button type="link" size="small" onClick={() => setClientFor(row)}>登记接入端</Button>
-          <Popconfirm title="移出会吊销本团队及全部跨团队令牌，删除本团队接入端并取消相关授权。需要时请重新签发。" okText="移出" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => remove.mutate(row)}>
+          <Popconfirm title={governance ? "移出并归档该成员个人资料，同时吊销令牌、删除接入端和相关授权？" : "移出会吊销本团队及全部跨团队令牌，删除本团队接入端并取消相关授权。需要时请重新签发。"} okText="移出" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => remove.mutate(row)}>
             <Button type="link" danger size="small">移出</Button>
           </Popconfirm>
         </Space> },
