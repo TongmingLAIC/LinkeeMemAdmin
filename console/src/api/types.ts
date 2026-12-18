@@ -7,7 +7,7 @@ export type EngineMode = "personal" | "enterprise";
 
 export interface EngineStatus {
   url: string; hasToken: boolean; ok: boolean; message?: string; grants?: number; revoked?: number; reconciled?: boolean;
-  mode?: EngineMode; profile?: string; version?: string | null; personalExperiences?: boolean; libraryControls?: boolean; projectControls?: boolean; crossControls?: boolean;
+  mode?: EngineMode; profile?: string; version?: string | null; personalExperiences?: boolean; libraryControls?: boolean; projectControls?: boolean; crossControls?: boolean; recordControls?: boolean;
 }
 
 export interface LibrarySettings {
@@ -73,6 +73,10 @@ export interface Grant {
   projects?: string[]; kinds?: string[]; expires_at?: number; reason?: string;
 }
 export interface Project { title: string; owner: string; members: string[] }
+export interface LibraryRecord { id: string; person: string; sourceType: string; occurredAt: number; text: string; status: string }
+export interface RecordsList { records: LibraryRecord[]; cursor?: string | null }
+export interface ShareProposal { id: string; person: string; content: string; reason: string; status: string }
+export interface SharesList { shares: ShareProposal[] }
 export interface ProjectList { projects: Record<string, Project> }
 export interface Term {
   id: string; term: string; aliases: string[]; kind: string; english: string; definition: string; project: string; pack: string;

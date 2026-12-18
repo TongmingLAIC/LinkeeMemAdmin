@@ -9,10 +9,11 @@ import { errorText, formatTime, LoadError, Mono, Page, PageHeader, relativeTime,
 import { IssueTokenModal } from "../components/TokenModals";
 import { DimensionViews } from "../components/DimensionViews";
 import { ProjectsPage, TermsPage } from "./EnterprisePages";
+import { RecordsPage, SharesPage } from "./RecordsPages";
 import { LibrarySettingsPage } from "./LibrarySettingsPage";
 import { MemberMemoryTab, TeamMemoryTab } from "./MemoryTab";
 
-type TabKey = "team-memory" | "member-memory" | "resources" | "members" | "clients" | "tokens" | "grants" | "experiences" | "settings" | "projects" | "terms";
+type TabKey = "team-memory" | "member-memory" | "resources" | "members" | "clients" | "tokens" | "grants" | "experiences" | "settings" | "projects" | "terms" | "records" | "shares";
 const TABS: TabKey[] = ["team-memory", "member-memory", "resources", "members", "clients", "tokens", "grants", "experiences"];
 
 export function WorkspaceDetailPage() {
@@ -27,6 +28,7 @@ export function WorkspaceDetailPage() {
   const expanded = engine?.projectControls && engine.mode === "enterprise";
   const requested = params.get("tab") as TabKey | null;
   const tab: TabKey = requested === "settings" && controls ? "settings"
+    : engine?.recordControls && engine.mode === "enterprise" && (requested === "records" || requested === "shares") ? requested
     : expanded && (requested === "terms" || requested === "projects") ? requested
     : requested && TABS.includes(requested) ? requested : "team-memory";
   const person = params.get("person") ?? "";
@@ -77,6 +79,10 @@ export function WorkspaceDetailPage() {
         ...(expanded ? [
           { key: "projects", label: "项目", children: <ProjectsPage base={base} members={data?.members ?? []} /> },
           { key: "terms", label: "术语", children: <TermsPage base={base} /> },
+        ] : []),
+        ...(engine?.recordControls && engine.mode === "enterprise" ? [
+          { key: "records", label: "记录", children: <RecordsPage key={base} base={base} /> },
+          { key: "shares", label: "共享审批", children: <SharesPage base={base} /> },
         ] : []),
         ...(controls ? [{ key: "settings", label: "库设置", children: <LibrarySettingsPage base={base} /> }] : []),
       ]} />

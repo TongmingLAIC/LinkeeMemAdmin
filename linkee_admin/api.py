@@ -93,7 +93,7 @@ def _route(handler: "Handler", method: str, path: str, query: dict[str, list[str
     if path.startswith("/api/personal/"):
         parts = [unquote(part) for part in path.removeprefix("/api/personal/").split("/") if part]
         if _library_action(parts, method):
-            return _library_route(handler, operator, method, None, parts, body)
+            return _library_route(handler, operator, method, None, parts, body, query)
         if parts[:1] == ["experiences"]:
             return _experience_route(handler, operator, method, None, parts, body)
     if path == "/api/personal/memories" and method == "GET":
@@ -253,7 +253,7 @@ def _workspace_route(
             store.audit(operator, "取消授权", f"{name}:{reader}->{subject}")
         return 200, {"ok": True}
     if _library_action(parts, method):
-        return _library_route(handler, operator, method, name, parts, body)
+        return _library_route(handler, operator, method, name, parts, body, query)
     if parts == ["memories"] and method == "GET":
         limit = _int((query.get("limit") or ["200"])[0], "条数", 1, 1000)
         return 200, {
@@ -366,6 +366,8 @@ def _library_action(parts: list[str], method: str) -> bool:
     if ("/".join(parts), method) in {
         ("terms", "GET"), ("terms", "POST"), ("terms/import", "POST"), ("terms/delete", "POST"),
         ("projects", "GET"), ("projects", "PUT"), ("private-audit", "GET"),
+        ("records", "GET"), ("records/archive", "POST"), ("shares", "GET"),
+        ("shares/approve", "POST"), ("shares/reject", "POST"),
     }:
         return True
     if parts == ["settings"]:
@@ -377,12 +379,16 @@ def _library_action(parts: list[str], method: str) -> bool:
 
 def _library_route(
     handler: "Handler", operator: str, method: str, name: str | None, parts: list[str], body: dict[str, Any],
+    query: dict[str, list[str]],
 ) -> tuple[int, Any]:
     """团队和个人共用的库管理操作。版本、模式和库名都由服务端核对。"""
     app = handler.server.app
     engine = app.engine()
     version = engine.version()
     resource = "/".join(parts)
+    record_feature = parts[0] in {"records", "shares"}
+    if record_feature and not _supports(version, (0, 4, 0)):
+        raise ApiError(409, "记录管理与共享审批需要 LinkeeMem 0.4.0 或以上版本")
     project_feature = parts[0] in {"terms", "projects", "private-audit"}
     if project_feature and not _supports(version, (0, 2, 0)):
         raise ApiError(409, "此操作需要 LinkeeMem 0.2.0 或以上版本")
@@ -390,13 +396,34 @@ def _library_route(
         raise ApiError(409, "此操作需要 LinkeeMem 0.1.2 或以上版本，请检查记忆服务连接")
     status = engine.status()
     if name is None:
-        if resource in {"projects", "private-audit"}:
+        if parts[0] in {"projects", "private-audit", "shares"}:
             raise ApiError(404, "请在团队里管理此项目")
         if status.get("mode") != "personal":
             raise ApiError(400, "请在当前团队里管理记忆")
         name = str(status.get("profile") or "shared")
     elif status.get("mode") != "enterprise":
         raise ApiError(400, "请到当前记忆库操作")
+    if record_feature:
+        filters = {key: query[key] for key in ("person", "type", "between", "cursor") if key in query} if resource == "records" else {}
+        if resource == "records/archive":
+            ids = body.get("ids")
+            if ids is not None:
+                if not isinstance(ids, list) or not ids or not all(isinstance(item, str) and item.strip() for item in ids):
+                    raise ApiError(400, "请选择要归档的记录")
+                body = {"ids": ids}
+            else:
+                source_type = _text(body, "source_type")
+                before = body.get("before")
+                if type(before) not in (int, float, str) or not str(before).strip():
+                    raise ApiError(400, "请指定归档截止时间")
+                body = {"source_type": source_type, "before": before}
+        elif resource in {"shares/approve", "shares/reject"}:
+            body = {"id": _text(body, "id")}
+        result = engine.library_resource(method, resource, name, body, query=filters)
+        if method != "GET":
+            action = {"records/archive": "归档记录", "shares/approve": "通过共享", "shares/reject": "拒绝共享"}[resource]
+            app.store.audit(operator, action, name)
+        return 200, result
     if project_feature:
         if resource == "terms/import" and "file" in body:
             from linkee_admin.term_import import read_terms
@@ -519,6 +546,7 @@ def _engine_status(handler: "Handler", *, include_version: bool = True) -> dict[
             "version": version,
             "libraryControls": _supports(version, (0, 1, 2)),
             "projectControls": _supports(version, (0, 2, 0)),
+            "recordControls": _supports(version, (0, 4, 0)),
             "personalExperiences": _supports(version, (0, 1, 1)),
             "profile": profile,
             "grants": 0,
@@ -538,6 +566,7 @@ def _engine_status(handler: "Handler", *, include_version: bool = True) -> dict[
         "libraryControls": _supports(version, (0, 1, 2)),
         "projectControls": _supports(version, (0, 2, 0)),
         "crossControls": _supports(version, (0, 3, 0)),
+        "recordControls": _supports(version, (0, 4, 0)),
         "profile": profile,
         "grants": len(policy.get("grants") or []),
         "revoked": len(policy.get("revoked") or []),

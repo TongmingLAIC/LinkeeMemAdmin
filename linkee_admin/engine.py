@@ -44,11 +44,16 @@ class EngineClient:
     def grant(self, workspace: str, reader: str, subject: str, scope: dict[str, Any] | None = None) -> None:
         self._send("POST", "/admin/grants", {"workspace": workspace, "reader": reader, "subject": subject, **(scope or {})})
 
-    def library_resource(self, method: str, resource: str, workspace: str, body: dict[str, Any]) -> dict[str, Any]:
-        if resource not in {"projects", "terms", "terms/import", "terms/delete", "private-audit"}:
+    def library_resource(
+        self, method: str, resource: str, workspace: str, body: dict[str, Any],
+        *, query: dict[str, list[str]] | None = None,
+    ) -> dict[str, Any]:
+        if resource not in {"projects", "terms", "terms/import", "terms/delete", "private-audit",
+                            "records", "records/archive", "shares", "shares/approve", "shares/reject"}:
             raise ValueError("不支持的管理接口")
         if method == "GET":
-            return self._send(method, f"/admin/{resource}?workspace={quote(workspace)}")
+            params = {**(query or {}), "workspace": [workspace]}
+            return self._send(method, f"/admin/{resource}?" + urlencode(params, doseq=True))
         return self._send(method, "/admin/" + resource, {**body, "workspace": workspace})
 
     def revoke_grant(self, workspace: str, reader: str, subject: str) -> None:
@@ -161,7 +166,7 @@ class EngineClient:
             raise EngineError("还没有填写记忆服务地址")
         opened, session = self._mcp(token, "", {
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "linkee-admin", "version": "0.3.0"}},
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "linkee-admin", "version": "0.4.0"}},
         })
         if "error" in opened:
             raise EngineError(f"记忆服务拒绝连接：{opened['error'].get('message', '')}")

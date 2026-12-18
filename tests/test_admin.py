@@ -40,6 +40,10 @@ class EngineHandler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         path = parsed.path
+        if path in {"/admin/records", "/admin/shares"}:
+            self.server.record_query = parse_qs(parsed.query)
+            self._json({"records" if path == "/admin/records" else "shares": []})
+            return
         if path in {"/admin/terms", "/admin/projects", "/admin/private-audit"}:
             items = [{"created_at": "2026-01-01T00:00:00+00:00", "detail": "读取甲 1 条", "operator": "admin"}] if path == "/admin/private-audit" else []
             self._json({"workspace": parse_qs(parsed.query)["workspace"][0], "items": items, "projects": {}})
@@ -492,6 +496,33 @@ class ApiFlowTests(unittest.TestCase):
                     self.assertEqual((person["display_name"], len(person["memberships"])), ("甲", 2))
                     self.assertEqual(store.member(6)["display_name"], "乙")
             self.assertTrue(path.with_suffix(".before-cross-clients.sqlite").exists())
+
+    def test_record_routes_bind_workspace_filters_and_share_decisions(self):
+        self.signIn()
+        self.call("POST", "/api/workspaces", {"name": "alpha"})
+        base = "/api/workspaces/alpha"
+        self.engine.version = "0.3.0"
+        self.assertEqual(self.call("GET", base + "/records")[0], 409)
+        self.assertFalse(self.call("GET", "/api/overview")[1]["engine"]["recordControls"])
+        self.engine.version = "0.4.0"
+        self.assertTrue(self.call("GET", "/api/overview")[1]["engine"]["recordControls"])
+        self.assertEqual(self.call("GET", base + "/records?workspace=other&person=alex&type=sms&between=1&between=2&cursor=r")[0], 200)
+        self.assertEqual(self.engine.record_query, {"workspace": ["alpha"], "person": ["alex"], "type": ["sms"],
+                                                  "between": ["1", "2"], "cursor": ["r"]})
+        for payload in [{"ids": ["r1"]}, {"source_type": "sms", "before": 1000}]:
+            self.assertEqual(self.call("POST", base + "/records/archive", {**payload, "workspace": "other"})[0], 200)
+            self.assertEqual(self.engine.calls[-1], ("/admin/records/archive", {**payload, "workspace": "alpha"}))
+        self.assertEqual(self.call("POST", base + "/records/archive", {"ids": []})[0], 400)
+        self.assertEqual(self.call("GET", base + "/shares")[0], 200)
+        for action in ("approve", "reject"):
+            self.assertEqual(self.call("POST", base + "/shares/" + action, {"id": "s", "workspace": "other"})[0], 200)
+            self.assertEqual(self.engine.calls[-1], ("/admin/shares/" + action, {"id": "s", "workspace": "alpha"}))
+        self.engine.mode, self.engine.profile = "personal", "desk"
+        self.assertEqual(self.call("GET", "/api/personal/records?workspace=other")[0], 200)
+        self.assertEqual(self.engine.record_query["workspace"], ["desk"])
+        self.assertEqual(self.call("GET", base + "/records")[0], 400)
+        self.assertEqual(self.call("GET", "/api/personal/shares")[0], 404)
+        self.assertEqual(self.call("POST", "/api/personal/shares/approve", {"id": "s"})[0], 404)
 
     def test_project_terms_and_scoped_grants(self):
         self.signIn()
