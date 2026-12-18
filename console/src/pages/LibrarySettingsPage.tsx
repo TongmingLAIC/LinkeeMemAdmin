@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { App, Button, InputNumber, Space, Tag, Typography } from "antd";
+import { App, Button, InputNumber, Select, Space, Switch, Tag, Typography } from "antd";
 import { send } from "../api/client";
 import type { LibrarySettings } from "../api/types";
 import { errorText, LoadError, useAdmin, useSession } from "../components/common";
@@ -15,12 +15,12 @@ export function LibrarySettingsPage({ base }: { base: string }) {
   const [quota, setQuota] = useState<number | null>();
   const value = quota === undefined ? settings.data?.settings["recall.layer_quota"] : quota;
   const save = useMutation({
-    mutationFn: (ratio: number) => send<LibrarySettings>("POST", url, { settings: { "recall.layer_quota": ratio } }),
-    onSuccess: result => {
+    mutationFn: (updates: Partial<LibrarySettings["settings"]>) => send<LibrarySettings>("POST", url, { settings: updates }),
+    onSuccess: (result, updates) => {
       client.setQueryData([account, "library-settings", url], result);
-      setQuota(undefined);
-      if (result.ignored?.includes("recall.layer_quota")) message.warning("引擎未应用此设置");
-      else message.success("已保存当前库的召回比例");
+      if ("recall.layer_quota" in updates) setQuota(undefined);
+      if (result.ignored?.length) message.warning("引擎未应用此设置");
+      else message.success("已保存当前库的设置");
     },
     onError: cause => message.error(errorText(cause, "保存失败")),
   });
@@ -37,7 +37,22 @@ export function LibrarySettingsPage({ base }: { base: string }) {
         disabled={!settings.data || save.isPending} />
       <Typography.Text type="secondary">{value == null ? "0 到 1" : `${Math.round(value * 100)}%`}</Typography.Text>
       <Button type="primary" loading={save.isPending} disabled={value == null || !settings.data}
-        onClick={() => value != null && save.mutate(value)}>保存设置</Button>
+        onClick={() => value != null && save.mutate({ "recall.layer_quota": value })}>保存设置</Button>
     </Space>
+    {typeof settings.data?.settings["terms.protect"] === "boolean" && <div style={{ marginTop: 16 }}>
+      <Space>
+        <label htmlFor="protect-terms">生成经验时保护术语</label>
+        <Switch id="protect-terms" checked={settings.data.settings["terms.protect"]} disabled={save.isPending}
+          onChange={value => save.mutate({ "terms.protect": value })} />
+      </Space>
+    </div>}
+    {settings.data?.settings["recall.project_default"] && <div style={{ marginTop: 16 }}>
+      <Space>
+        <label htmlFor="project-default">默认召回范围</label>
+        <Select id="project-default" style={{ width: 200 }} value={settings.data.settings["recall.project_default"]}
+          disabled={save.isPending} options={[{ value: "current", label: "当前项目及公共记忆" }, { value: "all", label: "全部可见项目" }]}
+          onChange={value => save.mutate({ "recall.project_default": value })} />
+      </Space>
+    </div>}
   </div>;
 }

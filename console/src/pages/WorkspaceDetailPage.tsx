@@ -4,14 +4,15 @@ import { Alert, App, Button, Checkbox, Drawer, Empty, Form, Input, Modal, Popcon
 import { ArrowRight, KeyRound, Plus, RefreshCw } from "lucide-react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ApiError, send } from "../api/client";
-import { DEVICE_TYPES, deviceTypeLabel, type ApproveResult, type Client, type DeviceLayer, type DeviceType, type Experience, type IssuedToken, type Member, type Overview, type Role, type WorkspaceDetail } from "../api/types";
+import { KINDS, kindLabel, type Grant, type ProjectList, DEVICE_TYPES, deviceTypeLabel, type ApproveResult, type Client, type DeviceLayer, type DeviceType, type Experience, type IssuedToken, type Member, type Overview, type Role, type WorkspaceDetail } from "../api/types";
 import { errorText, formatTime, LoadError, Mono, Page, PageHeader, relativeTime, RoleTag, roleOptions, StatRow, TokenStateTag, tokenState, untilTime, useAdmin, useSession } from "../components/common";
 import { IssueTokenModal } from "../components/TokenModals";
 import { DimensionViews } from "../components/DimensionViews";
+import { ProjectsPage, TermsPage } from "./EnterprisePages";
 import { LibrarySettingsPage } from "./LibrarySettingsPage";
 import { MemberMemoryTab, TeamMemoryTab } from "./MemoryTab";
 
-type TabKey = "team-memory" | "member-memory" | "resources" | "members" | "clients" | "tokens" | "grants" | "experiences" | "settings";
+type TabKey = "team-memory" | "member-memory" | "resources" | "members" | "clients" | "tokens" | "grants" | "experiences" | "settings" | "projects" | "terms";
 const TABS: TabKey[] = ["team-memory", "member-memory", "resources", "members", "clients", "tokens", "grants", "experiences"];
 
 export function WorkspaceDetailPage() {
@@ -21,9 +22,12 @@ export function WorkspaceDetailPage() {
   const detail = useAdmin<WorkspaceDetail>("workspace", base, { retry: false });
   // 当前标签和选中的成员记在地址栏里：「成员记忆」页可以把人直接带到某个团队的某个成员。
   const [params, setParams] = useSearchParams();
-  const controls = useAdmin<Overview>("overview", "/api/overview", { retry: false }).data?.engine.libraryControls;
+  const engine = useAdmin<Overview>("overview", "/api/overview", { retry: false }).data?.engine;
+  const controls = engine?.libraryControls;
+  const expanded = engine?.projectControls && engine.mode === "enterprise";
   const requested = params.get("tab") as TabKey | null;
   const tab: TabKey = requested === "settings" && controls ? "settings"
+    : expanded && (requested === "terms" || requested === "projects") ? requested
     : requested && TABS.includes(requested) ? requested : "team-memory";
   const person = params.get("person") ?? "";
   const setTab = (next: TabKey) => {
@@ -68,8 +72,12 @@ export function WorkspaceDetailPage() {
         { key: "members", label: `成员 ${data ? data.members.length : ""}`, children: <MembersTab base={base} data={data} loading={detail.isLoading} /> },
         { key: "clients", label: `接入端 ${data ? data.clients.length : ""}`, children: <ClientsTab base={base} data={data} loading={detail.isLoading} onIssue={setIssuing} /> },
         { key: "tokens", label: `令牌 ${data ? data.tokens.length : ""}`, children: <TokensTab base={base} data={data} loading={detail.isLoading} onGoClients={() => setTab("clients")} /> },
-        { key: "grants", label: `跨人阅读 ${data ? data.grants.length : ""}`, children: <GrantsTab base={base} data={data} loading={detail.isLoading} /> },
+        { key: "grants", label: `跨人阅读 ${data ? data.grants.length : ""}`, children: <GrantsTab scoped={expanded} base={base} data={data} loading={detail.isLoading} /> },
         { key: "experiences", label: "待评测经验", children: <ExperiencesTab base={base} active={tab === "experiences"} /> },
+        ...(expanded ? [
+          { key: "projects", label: "项目", children: <ProjectsPage base={base} members={data?.members ?? []} /> },
+          { key: "terms", label: "术语", children: <TermsPage base={base} /> },
+        ] : []),
         ...(controls ? [{ key: "settings", label: "库设置", children: <LibrarySettingsPage base={base} /> }] : []),
       ]} />
     </div>
@@ -260,11 +268,12 @@ export function TokenTable({ rows, loading, onRevoke, showWorkspace = false }: {
 
 /* ---- 跨人阅读 ---- */
 
-interface GrantValues { reader: string; subject: string }
+type GrantValues = Omit<Grant, "created_at" | "expires_at"> & { deadline?: string };
 
-function GrantsTab({ base, data, loading }: TabProps) {
+export function GrantsTab({ base, data, loading, scoped }: TabProps & { scoped?: boolean }) {
+  const projects = useAdmin<ProjectList>("projects", base + "/projects", { enabled: !!scoped, retry: false });
   const [form] = Form.useForm<GrantValues>();
-  const grant = useWrite((values: GrantValues) => send("POST", `${base}/grants`, values), "已授权", () => form.resetFields());
+  const grant = useWrite(({ deadline, ...values }: GrantValues) => send("POST", `${base}/grants`, { ...values, expires_at: deadline ? Math.floor(Date.parse(deadline) / 1000) : undefined }), "已授权", () => form.resetFields());
   const remove = useWrite((values: GrantValues) => send("DELETE", `${base}/grants`, values), "已取消授权");
   const names = new Map((data?.members ?? []).map(item => [item.person, item.display_name]));
   const options = (data?.members ?? []).map(item => ({ value: item.person, label: `${item.display_name}（${item.person}）` }));
@@ -277,12 +286,34 @@ function GrantsTab({ base, data, loading }: TabProps) {
       <Form.Item name="subject" dependencies={["reader"]} rules={[{ required: true, message: "选择看谁的" },
         ({ getFieldValue }) => ({ validator: (_, value) => value && value === getFieldValue("reader") ? Promise.reject(new Error("成员本来就能看自己的")) : Promise.resolve() })]}>
         <Select showSearch placeholder="看谁的个人记忆" style={{ width: 200 }} options={options} /></Form.Item>
+      {scoped && <>
+        <Form.Item name="projects"><Select mode="multiple" placeholder="全部项目" style={{ minWidth: 150 }}
+          options={Object.entries(projects.data?.projects ?? {}).map(([value, project]) => ({ value, label: project.title || value }))} /></Form.Item>
+        <Form.Item name="kinds"><Select mode="multiple" placeholder="全部类型" style={{ minWidth: 150 }}
+          options={KINDS.map(([value, label]) => ({ value, label }))} /></Form.Item>
+        <Form.Item name="deadline" label="截止时间" rules={[{ validator: (_, value) =>
+          !value || Date.parse(value) > Date.now() ? Promise.resolve() : Promise.reject(new Error("请选未来的时间")) }]}>
+          <Input type="datetime-local" /></Form.Item>
+        <Form.Item name="reason"><Input placeholder="授权原因" maxLength={500} /></Form.Item>
+      </>}
       <Button type="primary" htmlType="submit" loading={grant.isPending} disabled={(data?.members.length ?? 0) < 2}>授权</Button>
     </Form>
-    <Table<{ reader: string; subject: string; created_at: number }> rowKey={row => `${row.reader}->${row.subject}`} loading={loading} dataSource={data?.grants ?? []} pagination={false}
+    {scoped && <>
+      <LoadError error={projects.error} onRetry={() => void projects.refetch()} />
+      <Typography.Paragraph type="secondary">留空表示不限制该项。再次授权会覆盖这两人之间原有的阅读范围。</Typography.Paragraph>
+    </>}
+    <Table<Grant> rowKey={row => `${row.reader}->${row.subject}`} loading={loading} dataSource={data?.grants ?? []} pagination={false}
       locale={{ emptyText: <Empty description="没有额外授权。成员默认能看团队记忆和自己的个人记忆。" /> }}
       columns={[
         { title: "授权", key: "flow", render: (_, row) => <span className="grant-flow">{label(row.reader)}<ArrowRight size={14} />{label(row.subject)}</span> },
+        ...(scoped ? [{ title: "范围与期限", key: "scope", render: (_: unknown, row: Grant) => {
+          const days = row.expires_at && Math.ceil((row.expires_at - Date.now() / 1000) / 86400);
+          return <div>
+            <div>{row.projects?.join("、") || "全部项目"} · {row.kinds?.map(kindLabel).join("、") || "全部类型"}</div>
+            <span title={formatTime(row.expires_at)}>{days === undefined ? "长期" : days > 0 ? "剩余 " + days + " 天" : "已过期"}</span>
+            {row.reason && <div>{row.reason}</div>}
+          </div>;
+        } }] : []),
         { title: "说明", key: "hint", render: (_, row) => <Typography.Text type="secondary">{names.get(row.reader) ?? row.reader} 可以看 {names.get(row.subject) ?? row.subject} 的个人记忆</Typography.Text> },
         { title: "时间", dataIndex: "created_at", width: 110, render: (value: number) => <span title={formatTime(value)}>{relativeTime(value)}</span> },
         { title: "", key: "actions", width: 70, render: (_, row) => <Popconfirm title="取消这条授权？" okText="取消授权" cancelText="保留"
@@ -389,6 +420,8 @@ export function ExperienceDrawer({ base, itemId, onClose }: { base: string; item
         <Tag color={tag?.color ?? "default"} bordered={false}>{tag?.label ?? item.status ?? "—"}</Tag>
         {item.skillName && <Tag color="purple" bordered={false}>技能 <Mono>{item.skillName}</Mono></Tag>}
       </Space>
+      {!!item.termIssues?.length && <Alert type="warning" showIcon message="请核对以下术语"
+        description={item.termIssues.map(({ term, found }) => <div key={term + found}>建议用“{term}”替换“{found}”</div>)} />}
       {!!item.unverified?.length && <Alert type="warning" showIcon message="以下命令未在工具记录中核实"
         description={item.unverified.map(command => <div key={command}><Mono>{command}</Mono></div>)} />}
       {controls && <div style={{ marginBottom: 16 }}>

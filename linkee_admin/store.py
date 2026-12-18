@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -95,6 +97,13 @@ class Store:
             );
             """
         )
+        if "scope" not in {row["name"] for row in self._db.execute("PRAGMA table_info(grants)")}:
+            if self._db.execute("SELECT 1 FROM grants LIMIT 1").fetchone():
+                target = path.with_suffix(".before-grant-scope.sqlite")
+                if not target.exists():
+                    with closing(sqlite3.connect(target)) as backup:
+                        self._db.backup(backup)
+            self._add_columns("grants", {"scope": "TEXT NOT NULL DEFAULT '{}'"})
         self._add_columns(
             "clients",
             {
@@ -400,11 +409,12 @@ class Store:
             rows.append(row)
         return rows
 
-    def add_grant(self, workspace: str, reader: str, subject: str) -> None:
+    def add_grant(self, workspace: str, reader: str, subject: str, scope: dict[str, Any] | None = None) -> None:
         with self._lock:
             self._db.execute(
-                "INSERT OR IGNORE INTO grants (workspace, reader, subject, created_at) VALUES (?, ?, ?, ?)",
-                (workspace, _person(reader), _person(subject), int(time.time())),
+                "INSERT INTO grants (workspace, reader, subject, created_at, scope) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(workspace,reader,subject) DO UPDATE SET scope=excluded.scope,created_at=excluded.created_at",
+                (workspace, _person(reader), _person(subject), int(time.time()), json.dumps(scope or {}, ensure_ascii=False)),
             )
             self._db.commit()
 
@@ -417,21 +427,15 @@ class Store:
             self._db.commit()
 
     def grants(self, workspace: str) -> list[dict[str, Any]]:
-        return [
-            dict(row)
-            for row in self._all(
-                "SELECT reader, subject, created_at FROM grants WHERE workspace = ? ORDER BY reader, subject",
-                (workspace,),
-            )
-        ]
+        return [{**{k: row[k] for k in row.keys() if k != "scope"}, **json.loads(row["scope"])} for row in self._all(
+            "SELECT reader, subject, created_at, scope FROM grants WHERE workspace = ? ORDER BY reader, subject",
+            (workspace,),
+        )]
 
     def all_grants(self) -> list[dict[str, Any]]:
-        return [
-            dict(row)
-            for row in self._all(
-                "SELECT workspace, reader, subject, created_at FROM grants ORDER BY workspace, reader, subject"
-            )
-        ]
+        return [{**{k: row[k] for k in row.keys() if k != "scope"}, **json.loads(row["scope"])} for row in self._all(
+            "SELECT workspace, reader, subject, created_at, scope FROM grants ORDER BY workspace, reader, subject"
+        )]
 
     def audit(self, operator: str, action: str, detail: str) -> None:
         with self._lock:

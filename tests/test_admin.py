@@ -40,6 +40,10 @@ class EngineHandler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         path = parsed.path
+        if path in {"/admin/terms", "/admin/projects", "/admin/private-audit"}:
+            items = [{"created_at": "2026-01-01T00:00:00+00:00", "detail": "读取甲 1 条", "operator": "admin"}] if path == "/admin/private-audit" else []
+            self._json({"workspace": parse_qs(parsed.query)["workspace"][0], "items": items, "projects": {}})
+            return
         if path == "/admin/settings":
             workspace = parse_qs(parsed.query)["workspace"][0]
             self._json({"workspace": workspace, "settings": {"recall.layer_quota": 0.5}, "ignored": []})
@@ -429,6 +433,71 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(self.engine.calls, [])
         self.engine.mode = "enterprise"
         self.assertEqual(self.call("GET", "/api/workspaces/alpha/experiences")[0], 200)
+
+    def test_project_terms_and_scoped_grants(self):
+        self.signIn()
+        self.call("POST", "/api/workspaces", {"name": "alpha"})
+        base = "/api/workspaces/alpha"
+        self.assertEqual(self.call("GET", base + "/terms")[0], 409)
+        self.engine.version = "0.2.0"
+        self.assertTrue(self.call("GET", "/api/overview")[1]["engine"]["projectControls"])
+        for path in ("/terms", "/projects", "/private-audit"):
+            self.assertEqual(self.call("GET", base + path)[1]["workspace"], "alpha")
+        event = self.call("GET", base + "/private-audit")[1]["items"][0]
+        self.assertEqual(event["action"], "管理员读取私有记忆")
+        self.assertEqual(event["created_at"], 1767225600)
+        project = {"A": {"title": "研发", "members": ["a", "b"], "owner": "a"}}
+        self.assertEqual(self.call("PUT", base + "/projects", {"projects": project})[0], 200)
+        self.assertEqual(self.engine.calls[-1], ("/admin/projects", {"workspace": "alpha", "projects": project}))
+        scope = {"reader": "a", "subject": "b", "projects": ["A"], "kinds": ["fact"], "reason": "交接", "expires_at": 4102444800}
+        self.assertEqual(self.call("POST", base + "/grants", {**scope, "expires_at": 0})[0], 400)
+        self.assertEqual(self.call("POST", base + "/grants", scope)[0], 200)
+        self.assertEqual(self.engine.calls[-1], ("/admin/grants", {**scope, "workspace": "alpha"}))
+        self.assertEqual(self.call("GET", base)[1]["grants"][0]["projects"], ["A"])
+        self.call("POST", "/api/engine/check")
+        self.assertEqual(self.engine.calls[-1][1]["grants"], [{**scope, "workspace": "alpha"}])
+        self.engine.version = "0.1.2"
+        self.assertFalse(self.call("POST", "/api/engine/check")[1]["ok"])
+        self.engine.version = "0.2.0"
+        self.engine.mode = "personal"
+        self.assertEqual(self.call("GET", "/api/personal/projects")[0], 404)
+        data = base64.b64encode("术语,别名\n仓库系统,WMS".encode()).decode()
+        self.assertEqual(self.call("POST", "/api/personal/terms/import", {"filename": "demo.csv", "file": data})[0], 200)
+        self.assertEqual(self.engine.calls[-1][1]["rows"], [{"术语": "仓库系统", "别名": "WMS"}])
+        self.assertEqual(self.engine.calls[-1][1]["workspace"], "shared")
+
+    def test_old_grants_migrate_without_losing_unlimited_access(self):
+        import sqlite3
+        from contextlib import closing
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "admin.sqlite"
+            with closing(sqlite3.connect(path, isolation_level=None)) as database:
+                database.execute("CREATE TABLE grants (workspace TEXT, reader TEXT, subject TEXT, created_at INTEGER, PRIMARY KEY(workspace,reader,subject))")
+                database.execute("INSERT INTO grants VALUES ('alpha','a','b',1)")
+            with closing(Store(path)) as store:
+                self.assertEqual(store.grants("alpha"), [{"reader": "a", "subject": "b", "created_at": 1}])
+                store.add_grant("alpha", "a", "b", {"projects": ["A"]})
+                self.assertEqual(store.grants("alpha")[0]["projects"], ["A"])
+            with closing(sqlite3.connect(path.with_suffix(".before-grant-scope.sqlite"))) as backup:
+                self.assertEqual(backup.execute("SELECT * FROM grants").fetchone(), ("alpha", "a", "b", 1))
+
+    def test_excel_import_resolves_headers_and_empty_cells(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        from linkee_admin.term_import import read_terms
+
+        buf = BytesIO()
+        with ZipFile(buf, "w") as book:
+            book.writestr("xl/worksheets/sheet1.xml", (
+                '<worksheet><row><c r="A1" t="inlineStr"><is><t>术语</t></is></c>'
+                '<c r="C1" t="inlineStr"><is><t>类型</t></is></c></row>'
+                '<row><c r="A2" t="inlineStr"><is><t>产品甲</t></is></c>'
+                '<c r="C2" t="inlineStr"><is><t>产品</t></is></c></row></worksheet>'
+            ))
+        rows = read_terms("book.xlsx", base64.b64encode(buf.getvalue()).decode())
+        self.assertEqual(rows, [{"术语": "产品甲", "类型": "产品"}])
 
     def test_library_controls_follow_mode_version_and_profile(self):
         self.signIn()

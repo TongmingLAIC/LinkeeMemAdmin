@@ -40,6 +40,15 @@ describe("库设置与记忆管理", () => {
     expect(await screen.findByText("已启用")).toBeInTheDocument();
   });
 
+  it("单独关闭术语保护时不启用团队记忆比例", async () => {
+    mocks.api.mockResolvedValue({ settings: { "recall.layer_quota": 0.5, "terms.protect": true } });
+    mocks.send.mockResolvedValue({ settings: { "recall.layer_quota": 0.5, "terms.protect": false }, ignored: [] });
+    show(<LibrarySettingsPage base={base} />);
+    fireEvent.click(await screen.findByRole("switch"));
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledWith("POST", base + "/settings", { settings: { "terms.protect": false } }));
+    expect(screen.getByText("未启用")).toBeInTheDocument();
+  });
+
   it("从记忆详情取消置顶", async () => {
     mocks.api.mockImplementation(async (url: string) => url === "/api/overview" ? overview : {
       id: "m", content: "检查", kind: "fact", pinned: true, layer: "team", recordStatus: "active",
@@ -53,7 +62,7 @@ describe("库设置与记忆管理", () => {
   it("显示评分、版本和未核实的命令，确认后再回滚", async () => {
     mocks.api.mockImplementation(async (url: string) => url === "/api/overview" ? overview : {
       id: "exp", status: "approved", version: "2.0.0", canRollback: true, qualityScore: 0, draft: true,
-      qualityDetail: { safe: 0 }, qualityNotes: "缺少前提", unverified: ["test-command"],
+      qualityDetail: { safe: 0 }, qualityNotes: "缺少前提", unverified: ["test-command"], termIssues: [{ term: "库位", found: "库味" }],
     });
     mocks.send.mockResolvedValue({ version: "1.0.0" });
     show(<ExperienceDrawer base={base} itemId="exp" onClose={() => undefined} />);
@@ -61,6 +70,7 @@ describe("库设置与记忆管理", () => {
     expect(screen.getByText("安全性 0 / 2")).toBeInTheDocument();
     expect(screen.getByText("缺少前提")).toBeInTheDocument();
     expect(screen.getByText("test-command")).toBeInTheDocument();
+    expect(screen.getByText("建议用“库位”替换“库味”")).toBeInTheDocument();
     fireEvent.click(screen.getByText("回滚上一版"));
     expect(mocks.send).not.toHaveBeenCalled();
     await waitFor(() => expect(document.querySelector(".ant-popconfirm .ant-btn-primary")).not.toBeNull());

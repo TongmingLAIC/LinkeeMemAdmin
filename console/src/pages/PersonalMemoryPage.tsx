@@ -6,6 +6,7 @@ import { deviceTypeLabel, type MemoryItem, type MemoryOverview, type Overview } 
 import { errorText, LoadError, Page, PageHeader, StatRow, useAdmin } from "../components/common";
 import { DimensionViews } from "../components/DimensionViews";
 import { ByDayBars, countLabel, emptyFilters, FacetBar, KindStrip, MemoryList, memoryQuery, ShareBar, type MemoryFilters } from "../components/MemoryFacets";
+import { TermsPage } from "./EnterprisePages";
 import { ExperiencesTab } from "./WorkspaceDetailPage";
 import { LibrarySettingsPage } from "./LibrarySettingsPage";
 import { MemoryDrawer } from "./MemoryTab";
@@ -31,6 +32,9 @@ export function PersonalMemoryPage() {
     {personal && <>
       {engine.personalExperiences && <Collapse destroyOnHidden items={[{
         key: "experiences", label: "待评测经验", children: <ExperiencesTab base="/api/personal" active />,
+      }]} />}
+      {engine.projectControls && <Collapse destroyOnHidden items={[{
+        key: "terms", label: "术语", children: <TermsPage base="/api/personal" />,
       }]} />}
       {engine.libraryControls && <Collapse destroyOnHidden items={[{
         key: "settings", label: "库设置", children: <LibrarySettingsPage base="/api/personal" />,

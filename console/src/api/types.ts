@@ -7,11 +7,11 @@ export type EngineMode = "personal" | "enterprise";
 
 export interface EngineStatus {
   url: string; hasToken: boolean; ok: boolean; message?: string; grants?: number; revoked?: number; reconciled?: boolean;
-  mode?: EngineMode; profile?: string; version?: string | null; personalExperiences?: boolean; libraryControls?: boolean;
+  mode?: EngineMode; profile?: string; version?: string | null; personalExperiences?: boolean; libraryControls?: boolean; projectControls?: boolean;
 }
 
 export interface LibrarySettings {
-  workspace: string; settings: { "recall.layer_quota": number }; ignored: string[]; configured?: string[];
+  workspace: string; settings: { "recall.layer_quota": number; "terms.protect"?: boolean; "recall.project_default"?: "current" | "all" }; ignored: string[]; configured?: string[];
 }
 
 export interface WorkspaceSummary {
@@ -68,7 +68,15 @@ export interface IssuedToken {
   exp: number; created_at: number; revoked_at: number | null;
 }
 
-export interface Grant { reader: string; subject: string; created_at: number }
+export interface Grant {
+  reader: string; subject: string; created_at: number;
+  projects?: string[]; kinds?: string[]; expires_at?: number; reason?: string;
+}
+export interface Project { title: string; owner: string; members: string[] }
+export interface ProjectList { projects: Record<string, Project> }
+export interface Term {
+  id: string; term: string; aliases: string[]; kind: string; english: string; definition: string; project: string; pack: string;
+}
 
 export interface WorkspaceDetail {
   name: string; title: string; created_at: number;
@@ -80,7 +88,7 @@ export interface Experience {
   id: string; name?: string; description?: string; person?: string; status?: string; layer?: Layer;
   excerpt?: string; content?: string; scripts?: unknown[]; references?: unknown[]; recordStatus?: string; createdAt?: number;
   qualityScore?: number | null; qualityDetail?: Record<string, number>; qualityNotes?: string; draft?: boolean;
-  version?: string; changeSummary?: string; canRollback?: boolean; unverified?: string[]; redacted?: number;
+  version?: string; changeSummary?: string; canRollback?: boolean; unverified?: string[]; termIssues?: { term: string; found: string }[]; redacted?: number;
   /** 修订关系：这一版替换了哪一版，之后哪一版接着替换了它。 */
   supersedes?: string; replacedBy?: string;
   /** 通过时发布成的团队技能的名字。 */

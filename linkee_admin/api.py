@@ -9,6 +9,7 @@ import json
 import re
 import sqlite3
 import time
+from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote
@@ -221,8 +222,21 @@ def _workspace_route(
         if reader == subject:
             raise ApiError(400, "成员本来就能看自己的个人记忆")
         if method == "POST":
-            app.engine().grant(name, reader, subject)
-            store.add_grant(name, reader, subject)
+            scope = {k: body[k] for k in ("projects", "kinds", "expires_at", "reason") if k in body and body[k] not in (None, [], "")}
+            if scope:
+                if not _supports(app.engine().version(), (0, 2, 0)):
+                    raise ApiError(409, "请先更新到支持授权范围的 LinkeeMem 0.2.0")
+                for key in ("projects", "kinds"):
+                    if key in scope and (not isinstance(scope[key], list) or not all(
+                        isinstance(v, str) and v.strip() for v in scope[key]
+                    )):
+                        raise ApiError(400, "项目和类型请传入名称列表")
+                if "expires_at" in scope and (type(scope["expires_at"]) is not int or scope["expires_at"] <= time.time()):
+                    raise ApiError(400, "授权到期时间必须晚于当前时间")
+                if "reason" in scope:
+                    scope["reason"] = _text(body, "reason")[:500]
+            app.engine().grant(name, reader, subject, scope)
+            store.add_grant(name, reader, subject, scope)
             store.audit(operator, "授权阅读", f"{name}:{reader}->{subject}")
         else:
             app.engine().revoke_grant(name, reader, subject)
@@ -340,6 +354,11 @@ def _supports(version: str | None, minimum: tuple[int, int, int]) -> bool:
 
 
 def _library_action(parts: list[str], method: str) -> bool:
+    if ("/".join(parts), method) in {
+        ("terms", "GET"), ("terms", "POST"), ("terms/import", "POST"), ("terms/delete", "POST"),
+        ("projects", "GET"), ("projects", "PUT"), ("private-audit", "GET"),
+    }:
+        return True
     if parts == ["settings"]:
         return method in {"GET", "POST"}
     return method == "POST" and len(parts) == 3 and (parts[0], parts[2]) in {
@@ -353,15 +372,37 @@ def _library_route(
     """团队和个人共用的库管理操作。版本、模式和库名都由服务端核对。"""
     app = handler.server.app
     engine = app.engine()
-    if not _supports(engine.version(), (0, 1, 2)):
+    version = engine.version()
+    resource = "/".join(parts)
+    project_feature = parts[0] in {"terms", "projects", "private-audit"}
+    if project_feature and not _supports(version, (0, 2, 0)):
+        raise ApiError(409, "此操作需要 LinkeeMem 0.2.0 或以上版本")
+    if not _supports(version, (0, 1, 2)):
         raise ApiError(409, "此操作需要 LinkeeMem 0.1.2 或以上版本，请检查记忆服务连接")
     status = engine.status()
     if name is None:
+        if resource in {"projects", "private-audit"}:
+            raise ApiError(404, "请在团队里管理此项目")
         if status.get("mode") != "personal":
             raise ApiError(400, "请在当前团队里管理记忆")
         name = str(status.get("profile") or "shared")
     elif status.get("mode") != "enterprise":
         raise ApiError(400, "请到当前记忆库操作")
+    if project_feature:
+        if resource == "terms/import" and "file" in body:
+            from linkee_admin.term_import import read_terms
+
+            rows = read_terms(_text(body, "filename"), _text(body, "file"))
+            body = {"rows": rows, "pack": body.get("pack")}
+        result = engine.library_resource(method, resource, name, body)
+        if method != "GET":
+            app.store.audit(operator, "更新项目" if resource == "projects" else "更新术语", name)
+        if resource == "private-audit":
+            for event in result.get("items", []):
+                if isinstance(event.get("created_at"), str):
+                    event["created_at"] = datetime.fromisoformat(event["created_at"]).timestamp()
+                event["action"] = "管理员读取私有记忆"
+        return 200, result
     if parts == ["settings"]:
         if method == "GET":
             return 200, engine.library_settings(name)
@@ -468,6 +509,7 @@ def _engine_status(handler: "Handler", *, include_version: bool = True) -> dict[
             "mode": "personal",
             "version": version,
             "libraryControls": _supports(version, (0, 1, 2)),
+            "projectControls": _supports(version, (0, 2, 0)),
             "personalExperiences": _supports(version, (0, 1, 1)),
             "profile": profile,
             "grants": 0,
@@ -485,6 +527,7 @@ def _engine_status(handler: "Handler", *, include_version: bool = True) -> dict[
         "mode": mode,
         "version": version,
         "libraryControls": _supports(version, (0, 1, 2)),
+        "projectControls": _supports(version, (0, 2, 0)),
         "profile": profile,
         "grants": len(policy.get("grants") or []),
         "revoked": len(policy.get("revoked") or []),
@@ -736,6 +779,9 @@ def _reconcile(app: Any) -> tuple[dict[str, Any], bool]:
     """引擎上的授权和未过期吊销跟平台记录不一致时，整份推过去。"""
     local = _local_policy(app.store)
     remote = app.engine().policy()
+    scoped = any({"projects", "kinds", "expires_at", "reason"}.intersection(grant) for grant in local["grants"])
+    if scoped and not _supports(app.engine().version(), (0, 2, 0)):
+        raise EngineError("当前引擎不支持细粒度授权，已停止策略同步，请升级到 LinkeeMem 0.2.0")
     if _policy_key(local) == _policy_key(remote):
         return remote, False
     written = app.engine().replace_policy(local["revoked"], local["grants"])
@@ -750,8 +796,8 @@ def _local_policy(store: Any) -> dict[str, Any]:
         if row["revoked_at"] and int(row["exp"]) > now
     ]
     grants = [
-        {"workspace": row["workspace"], "reader": row["reader"], "subject": row["subject"]}
-        for row in store.all_grants()
+        {key: value for key, value in row.items() if key != "created_at"}
+        for row in store.all_grants() if not row.get("expires_at") or row["expires_at"] > now
     ]
     return {"revoked": revoked, "grants": grants}
 
@@ -770,6 +816,10 @@ def _policy_key(policy: dict[str, Any]) -> tuple[tuple[Any, ...], tuple[Any, ...
                 str(item.get("workspace") or ""),
                 str(item.get("reader") or ""),
                 str(item.get("subject") or ""),
+                tuple(sorted(item.get("projects") or [])),
+                tuple(sorted(item.get("kinds") or [])),
+                int(item.get("expires_at") or 0),
+                str(item.get("reason") or ""),
             )
             for item in policy.get("grants") or []
             if isinstance(item, dict)
