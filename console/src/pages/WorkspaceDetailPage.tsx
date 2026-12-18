@@ -293,17 +293,19 @@ const statusTags: Record<string, { label: string; color: string }> = {
   pending: { label: "待评测", color: "warning" }, approved: { label: "已通过", color: "success" }, rejected: { label: "已驳回", color: "error" },
 };
 
-function ExperiencesTab({ base, active }: { base: string; active: boolean }) {
+export function ExperiencesTab({ base, active }: { base: string; active: boolean }) {
+  const personal = base === "/api/personal";
   const [openId, setOpenId] = useState<string>();
   const experiences = useAdmin<{ items: Experience[] }>("experiences", `${base}/experiences`, { enabled: active, retry: false });
   return <>
-    <div className="panel-toolbar"><Typography.Text type="secondary">先打开全文。通过后成为团队记忆，默认同时写进团队技能库；驳回后归档，待评测列表里不再显示。</Typography.Text><span className="spacer" />
+    <div className="panel-toolbar"><Typography.Text type="secondary">先打开全文。通过后成为{personal ? "本库记忆" : "团队记忆"}，默认同时写进技能库。驳回后归档，待评测列表里不再显示。</Typography.Text><span className="spacer" />
       <Button icon={<RefreshCw size={14} />} loading={experiences.isFetching} onClick={() => void experiences.refetch()}>刷新</Button></div>
     {experiences.error && <div style={{ padding: "12px 16px 0" }}><Alert type="error" showIcon message={errorText(experiences.error, "读取失败")} /></div>}
     <Table<Experience> rowKey="id" loading={experiences.isLoading} dataSource={experiences.data?.items ?? []} pagination={{ pageSize: 20, hideOnSinglePage: true }}
       locale={{ emptyText: <Empty description="没有待评测经验" /> }}
       columns={[
         { title: "经验", key: "name", render: (_, row) => <div className="cell-title"><strong>{row.name || row.id}</strong><span title={row.excerpt}>{row.excerpt}</span></div> },
+        { title: "评分", dataIndex: "qualityScore", width: 84, render: (value?: number | null) => value ?? "—" },
         { title: "来自", dataIndex: "person", width: 140, render: (value?: string) => value ? <Mono>{value}</Mono> : "—" },
         { title: "状态", dataIndex: "status", width: 110, render: (value?: string) => { const tag = statusTags[value ?? ""];
           return <Tag color={tag?.color ?? "default"} bordered={false}>{tag?.label ?? value ?? "—"}</Tag>; } },
@@ -314,18 +316,22 @@ function ExperiencesTab({ base, active }: { base: string; active: boolean }) {
 }
 
 /** 通过一条经验后告诉操作员什么。记忆服务的版本较旧时回答里没有 skill，就只说通过了。 */
-export function approveNotice(result: ApproveResult | undefined): Notice {
+export function approveNotice(result: ApproveResult | undefined, personal = false): Notice {
+  const message = personal ? "已通过，这条经验已存入当前记忆库" : "已通过，这条经验成为团队记忆";
   const skill = result?.skill;
-  if (!skill) return "已通过，这条经验成为团队记忆";
-  if (skill.published) return `已通过，这条经验成为团队记忆，并发布为技能 ${skill.name}`;
-  if (skill.skipped) return "已通过，这条经验成为团队记忆";
-  return { text: `已通过，这条经验成为团队记忆；技能没有写成：${skill.reason || "记忆服务没有说明原因"}`, warning: true };
+  if (!skill || skill.skipped) return message;
+  if (skill.published) return `${message}，并发布为技能 ${skill.name}`;
+  const reason = skill.reason || "记忆服务没有说明原因";
+  return { text: personal ? `${message}。技能发布失败，原因是${reason}` : `${message}；技能没有写成：${reason}`, warning: true };
 }
 
 export function ExperienceDrawer({ base, itemId, onClose }: { base: string; itemId?: string; onClose: () => void }) {
   const detail = useAdmin<Experience>("experience", `${base}/experiences/${encodeURIComponent(itemId ?? "")}`, { enabled: !!itemId, retry: false });
   const [content, setContent] = useState(""), [name, setName] = useState(""), [description, setDescription] = useState("");
-  // 默认通过的同时写进团队技能库；每打开一条都从默认开始。
+  const personal = base === "/api/personal";
+  const skills = personal ? "当前技能库" : "团队技能库";
+  const destination = personal ? "存入当前记忆库" : "成为团队记忆";
+  // 默认通过的同时写进技能库，每打开一条都从默认开始。
   const [publishSkill, setPublishSkill] = useState(true);
   useEffect(() => {
     if (!detail.data) return;
@@ -341,7 +347,7 @@ export function ExperienceDrawer({ base, itemId, onClose }: { base: string; item
   );
   const approve = useWrite(
     () => send<ApproveResult>("POST", `${base}/experiences/${encodeURIComponent(itemId ?? "")}/approve`, { publishSkill }),
-    approveNotice,
+    result => approveNotice(result, personal),
     onClose,
   );
   const reject = useWrite(
@@ -358,7 +364,7 @@ export function ExperienceDrawer({ base, itemId, onClose }: { base: string; item
         <Button danger loading={reject.isPending}>驳回</Button>
       </Popconfirm>}
       {item.status !== "approved" && <Popconfirm
-        title={publishSkill ? "通过后，这条经验会成为团队记忆，并写进团队技能库" : "通过后，这条经验会成为团队记忆"}
+        title={`通过后，这条经验会${destination}${publishSkill ? "，并写进" + skills : ""}`}
         okText="通过" cancelText="取消" onConfirm={() => approve.mutate(undefined)}>
         <Button type="primary" loading={approve.isPending}>通过</Button>
       </Popconfirm>}
@@ -375,10 +381,10 @@ export function ExperienceDrawer({ base, itemId, onClose }: { base: string; item
       </Typography.Paragraph>}
       {pending ? <>
         <Checkbox checked={publishSkill} onChange={event => setPublishSkill(event.target.checked)} style={{ marginBottom: 8 }}>
-          同时写入团队技能库
+          同时写入{skills}
         </Checkbox>
         <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-          勾选后，通过的同时在团队技能库里发布成一个技能，成员用 skill_search 能搜到；名字取自经验名，重名时加后缀。
+          勾选后会将经验发布为技能。通过 skill_search 可以搜索。技能名取自经验名，重名时加后缀。
         </Typography.Paragraph>
         <Input value={name} onChange={event => setName(event.target.value)} placeholder="名称" style={{ marginBottom: 8 }} maxLength={120} />
         <Input value={description} onChange={event => setDescription(event.target.value)} placeholder="简介" style={{ marginBottom: 8 }} maxLength={300} />

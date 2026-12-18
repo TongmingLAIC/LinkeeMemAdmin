@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { Alert, Button, Result, Space, Tag, Typography } from "antd";
+import { Alert, Button, Collapse, Result, Space, Tag, Typography } from "antd";
 import { RefreshCw } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { deviceTypeLabel, type MemoryItem, type MemoryOverview, type Overview } from "../api/types";
 import { errorText, LoadError, Page, PageHeader, StatRow, useAdmin } from "../components/common";
 import { DimensionViews } from "../components/DimensionViews";
 import { ByDayBars, countLabel, emptyFilters, FacetBar, KindStrip, MemoryList, memoryQuery, ShareBar, type MemoryFilters } from "../components/MemoryFacets";
+import { ExperiencesTab } from "./WorkspaceDetailPage";
 import { MemoryDrawer } from "./MemoryTab";
 
 /** 个人模式的记忆库：引擎只有这一个库。团队模式下没有这种库，这里把人引到团队和成员记忆去。 */
@@ -26,7 +27,12 @@ export function PersonalMemoryPage() {
         <Button type="primary" onClick={() => navigate("/workspaces")}>打开团队列表</Button>
         <Button onClick={() => navigate("/people")}>按成员查看个人记忆</Button>
       </Space>} /></div>}
-    {personal && <LibraryBody profile={engine.profile ?? "shared"} />}
+    {personal && <>
+      {engine.personalExperiences && <Collapse destroyOnHidden items={[{
+        key: "experiences", label: "待评测经验", children: <ExperiencesTab base="/api/personal" active />,
+      }]} />}
+      <LibraryBody profile={engine.profile ?? "shared"} />
+    </>}
   </Page>;
 }
 

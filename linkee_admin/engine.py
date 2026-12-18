@@ -21,6 +21,14 @@ class EngineClient:
         self.base_url = base_url.rstrip("/")
         self.admin_token = admin_token.strip()
 
+    def version(self) -> str | None:
+        """旧服务可能没有 /health 或未报告版本，仍可使用原有管理接口。"""
+        try:
+            version = self._send("GET", "/health").get("version")
+        except (EngineError, TimeoutError):
+            return None
+        return version.strip() if isinstance(version, str) else None
+
     def status(self) -> dict[str, Any]:
         return self._send("GET", "/admin/status")
 
@@ -135,7 +143,7 @@ class EngineClient:
             raise EngineError("还没有填写记忆服务地址")
         opened, session = self._mcp(token, "", {
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "linkee-admin", "version": "0.1.0"}},
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "linkee-admin", "version": "0.1.1"}},
         })
         if "error" in opened:
             raise EngineError(f"记忆服务拒绝连接：{opened['error'].get('message', '')}")
@@ -182,12 +190,10 @@ class EngineClient:
         if not self.base_url or not self.admin_token:
             raise EngineError("还没有填写记忆服务地址和管理令牌")
         data = None if payload is None else json.dumps(payload).encode("utf-8")
-        request = Request(
-            self.base_url + path,
-            data=data,
-            method=method,
-            headers={"Authorization": f"Bearer {self.admin_token}", "Content-Type": "application/json"},
-        )
+        headers = {"Content-Type": "application/json"}
+        if path != "/health":
+            headers["Authorization"] = f"Bearer {self.admin_token}"
+        request = Request(self.base_url + path, data=data, method=method, headers=headers)
         try:
             with _open_url(request, timeout=5) as response:
                 raw = response.read()

@@ -7,7 +7,7 @@ export type EngineMode = "personal" | "enterprise";
 
 export interface EngineStatus {
   url: string; hasToken: boolean; ok: boolean; message?: string; grants?: number; revoked?: number; reconciled?: boolean;
-  mode?: EngineMode; profile?: string;
+  mode?: EngineMode; profile?: string; version?: string | null; personalExperiences?: boolean;
 }
 
 export interface WorkspaceSummary {
@@ -75,6 +75,7 @@ export interface WorkspaceDetail {
 export interface Experience {
   id: string; name?: string; description?: string; person?: string; status?: string; layer?: Layer;
   excerpt?: string; content?: string; scripts?: unknown[]; references?: unknown[]; recordStatus?: string; createdAt?: number;
+  qualityScore?: number | null;
   /** 修订关系：这一版替换了哪一版，之后哪一版接着替换了它。 */
   supersedes?: string; replacedBy?: string;
   /** 通过时发布成的团队技能的名字。 */

@@ -89,6 +89,9 @@ def _route(handler: "Handler", method: str, path: str, query: dict[str, list[str
             return 200, _save_settings(handler, operator, body)
     if path == "/api/engine/check" and method == "POST":
         return 200, _engine_status(handler)
+    if path == "/api/personal/experiences" or path.startswith("/api/personal/experiences/"):
+        parts = [unquote(part) for part in path.removeprefix("/api/personal/").split("/") if part]
+        return _experience_route(handler, operator, method, None, parts, body)
     if path == "/api/personal/memories" and method == "GET":
         return 200, {"items": _personal_memories(handler, query)}
     if path.startswith("/api/personal/memories/") and method in {"GET", "PUT", "POST", "DELETE"}:
@@ -314,12 +317,50 @@ def _workspace_route(
                 index, column = future.result()
                 columns[index] = column
         return 200, {"query": query, "columns": columns}
+    if parts[:1] == ["experiences"]:
+        return _experience_route(handler, operator, method, name, parts, body)
+    # 这个团队的各种维度：记忆统计、常用语、知识库、数据表、图谱、技能、沉淀。
+    if parts[:1] == ["view"]:
+        if parts[1:] == ["dream"] and method == "POST":
+            return _set_dream(handler, operator, body)
+        if len(parts) == 2 and method == "GET":
+            return 200, _view(handler, name, parts[1], query)
+    raise ApiError(404, "没有这个接口")
+
+
+def _supports_personal_review(version: str | None) -> bool:
+    if not version or not re.fullmatch(r"[0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8}", version):
+        return False
+    return tuple(map(int, version.split("."))) >= (0, 1, 1)
+
+
+def _experience_route(
+    handler: "Handler", operator: str, method: str, name: str | None, parts: list[str], body: dict[str, Any],
+) -> tuple[int, Any]:
+    """个人库由引擎确定。切换连接后，旧标签页里的团队操作也不能落到个人库。"""
+    app = handler.server.app
+    engine = app.engine()
+    store = app.store
+    version = engine.version() if name is None else None
+    try:
+        status = engine.status()
+    except EngineNotFound:
+        # 老版团队服务没有 /admin/status。
+        status = {}
+    if name is None:
+        if status.get("mode") != "personal":
+            raise ApiError(400, "当前记忆服务是团队模式，请到团队里审批经验")
+        if not _supports_personal_review(version):
+            raise ApiError(409, "个人经验审批需要 LinkeeMem 0.1.1 或以上版本，请检查记忆服务连接")
+        name = str(status.get("profile") or "shared")
+    elif status.get("mode") == "personal":
+        raise ApiError(400, "当前记忆服务是个人模式，请到记忆库审批经验")
     if parts == ["experiences"] and method == "GET":
-        return 200, {"items": app.engine().experiences(name)}
+        return 200, {"items": engine.experiences(name)}
     if len(parts) == 2 and parts[0] == "experiences" and method == "GET":
-        return 200, app.engine().experience(name, parts[1])
+        return 200, engine.experience(name, parts[1])
     if len(parts) == 2 and parts[0] == "experiences" and method == "PUT":
-        updated = app.engine().update_experience(
+        updated = engine.update_experience(
             name,
             parts[1],
             _text(body, "content"),
@@ -329,20 +370,14 @@ def _workspace_route(
         store.audit(operator, "修改经验", f"{name}/{parts[1]}")
         return 200, updated
     if len(parts) == 3 and parts[0] == "experiences" and parts[2] == "approve" and method == "POST":
-        # 不带请求体（旧的控制台）或者明确写 true：通过的同时写进团队技能库；只有明确写 false 才只通过。
-        approved = app.engine().approve(name, parts[1], publish_skill=body.get("publishSkill", True) is not False)
+        # 不带请求体（旧的控制台）或者明确写 true：通过的同时写进技能库；只有明确写 false 才只通过。
+        approved = engine.approve(name, parts[1], publish_skill=body.get("publishSkill", True) is not False)
         store.audit(operator, "通过经验", f"{name}/{parts[1]}")
         return 200, {**approved, "ok": True}
     if len(parts) == 3 and parts[0] == "experiences" and parts[2] == "reject" and method == "POST":
-        app.engine().reject_experience(name, parts[1])
+        engine.reject_experience(name, parts[1])
         store.audit(operator, "驳回经验", f"{name}/{parts[1]}")
         return 200, {"ok": True}
-    # 这个团队的各种维度：记忆统计、常用语、知识库、数据表、图谱、技能、沉淀。
-    if parts[:1] == ["view"]:
-        if parts[1:] == ["dream"] and method == "POST":
-            return _set_dream(handler, operator, body)
-        if len(parts) == 2 and method == "GET":
-            return 200, _view(handler, name, parts[1], query)
     raise ApiError(404, "没有这个接口")
 
 
@@ -356,12 +391,14 @@ def _login(handler: "Handler", body: dict[str, Any]) -> dict[str, Any]:
     return {"token": session["token"], "user": {"username": session["username"]}}
 
 
-def _engine_status(handler: "Handler") -> dict[str, Any]:
+def _engine_status(handler: "Handler", *, include_version: bool = True) -> dict[str, Any]:
     app = handler.server.app
     url = app.store.setting("engine_url", "http://127.0.0.1:8765")
     has_token = bool(app.store.setting("admin_token", ""))
+    engine = app.engine()
+    version = engine.version() if include_version else None
     try:
-        status = app.engine().status()
+        status = engine.status()
         mode = str(status.get("mode") or "enterprise")
         profile = str(status.get("profile") or "shared")
     except EngineError as exc:
@@ -375,6 +412,8 @@ def _engine_status(handler: "Handler") -> dict[str, Any]:
             "hasToken": has_token,
             "ok": True,
             "mode": "personal",
+            "version": version,
+            "personalExperiences": _supports_personal_review(version),
             "profile": profile,
             "grants": 0,
             "revoked": 0,
@@ -389,6 +428,7 @@ def _engine_status(handler: "Handler") -> dict[str, Any]:
         "hasToken": has_token,
         "ok": True,
         "mode": mode,
+        "version": version,
         "profile": profile,
         "grants": len(policy.get("grants") or []),
         "revoked": len(policy.get("revoked") or []),
@@ -398,7 +438,7 @@ def _engine_status(handler: "Handler") -> dict[str, Any]:
 
 def _personal_library(handler: "Handler") -> str:
     """个人模式下那个唯一的库。引擎没连通，或者运行在团队模式时，直接报错。"""
-    status = _engine_status(handler)
+    status = _engine_status(handler, include_version=False)
     if not status.get("ok"):
         raise EngineError(str(status.get("message") or "连不上记忆服务"))
     if status.get("mode") != "personal":

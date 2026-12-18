@@ -35,7 +35,7 @@ export function ConnectionPage() {
     <div className="split">
       <div className="panel">
         <div className="panel-head"><div><h3>连接设置</h3><p>平台用管理令牌调用记忆服务的 /admin。保存和检测时，如果引擎上的授权、吊销和平台记录不一致，会按平台记录整份写回去。</p></div>
-          {status ? <Health ok={status.ok} /> : check.isPending ? <Health ok={undefined} /> : null}</div>
+          {status ? <Space>{status.version && <Mono>LinkeeMem {status.version}</Mono>}<Health ok={status.ok} /></Space> : check.isPending ? <Health ok={undefined} /> : null}</div>
         <div className="panel-body">
           {status && !status.ok && <Alert type="error" showIcon message={status.message} style={{ marginBottom: 16 }} />}
           {status?.ok && <Alert type="success" showIcon style={{ marginBottom: 16 }}

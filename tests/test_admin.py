@@ -29,13 +29,20 @@ class EngineHandler(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self) -> None:
+        if self.path == "/health":
+            self.server.health_authorization = self.headers.get("Authorization")
+            if getattr(self.server, "old", False):
+                self._json({"error": "not found"}, 404)
+            else:
+                self._json({"ok": True, "version": getattr(self.server, "version", "0.1.1")})
+            return
         if not self._auth():
             return
         parsed = urlparse(self.path)
         path = parsed.path
         if path == "/admin/status":
             mode = getattr(self.server, "mode", "enterprise")
-            self._json({"mode": mode, "profile": "shared"})
+            self._json({"mode": mode, "profile": getattr(self.server, "profile", "shared")})
             return
         if path == "/admin/policy":
             if getattr(self.server, "mode", "enterprise") == "personal":
@@ -77,6 +84,8 @@ class EngineHandler(BaseHTTPRequestHandler):
         if path == "/admin/memory":
             self._json({"id": "m-1", "layer": "team", "person": "admin", "content": "周会在周一", "recordStatus": "active", "supersedes": ""})
             return
+        if path in {"/admin/experience", "/admin/experiences"}:
+            self.server.review_query = parse_qs(parsed.query)
         if path == "/admin/experiences":
             self._json({"items": [{"id": "exp-1", "name": "部署", "person": "zhangsan", "status": "pending", "excerpt": "先检查环境"}]})
             return
@@ -369,6 +378,54 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(self.call("DELETE", "/api/personal/memories/m-1")[0], 200)
         self.assertIn("/admin/memories/delete", [item[0] for item in self.engine.calls])
 
+    def test_personal_experiences_use_the_authenticated_profile(self):
+        base = "/api/personal/experiences"
+        self.assertEqual(self.call("GET", base)[0], 401)
+        self.engine.mode, self.engine.profile = "personal", "my-library"
+        self.signIn()
+        status = self.call("POST", "/api/engine/check")[1]
+        self.assertIsNone(self.engine.health_authorization)
+        self.assertEqual((status["version"], status["personalExperiences"]), ("0.1.1", True))
+        self.assertEqual(self.call("GET", base + "?workspace=other")[1]["items"][0]["id"], "exp-1")
+        self.assertEqual(self.engine.review_query, {"workspace": ["my-library"]})
+        item = base + "/exp-1"
+        self.assertEqual(self.call("GET", item)[1]["name"], "部署")
+        self.assertEqual(self.engine.review_query, {"workspace": ["my-library"], "id": ["exp-1"]})
+        self.assertEqual(self.call("PUT", item, {"workspace": "other", "content": "经验正文"})[0], 200)
+        self.engine.approve_reply = {"status": "approved", "skill": {"published": True, "name": "deploy"}}
+        self.assertEqual(self.call("POST", item + "/approve", {"workspace": "other"})[1]["skill"]["name"], "deploy")
+        self.assertEqual(self.call("POST", base + "/exp-2/approve", {"publishSkill": False})[0], 200)
+        self.assertEqual(self.call("POST", base + "/exp-3/reject")[0], 200)
+        self.assertEqual(self.engine.calls, [
+            ("/admin/experiences/update", {"workspace": "my-library", "id": "exp-1", "content": "经验正文", "name": "", "description": ""}),
+            ("/admin/experiences/approve", {"workspace": "my-library", "id": "exp-1", "publishSkill": True}),
+            ("/admin/experiences/approve", {"workspace": "my-library", "id": "exp-2", "publishSkill": False}),
+            ("/admin/experiences/reject", {"workspace": "my-library", "id": "exp-3"}),
+        ])
+        audit = self.store.recent_audit(10)
+        self.assertNotIn("经验正文", str(audit))
+        self.assertIn(("通过经验", "my-library/exp-1"), [(row["action"], row["detail"]) for row in audit])
+
+    def test_personal_review_requires_current_mode_and_supported_version(self):
+        self.signIn()
+        self.call("POST", "/api/workspaces", {"name": "alpha"})
+        path = "/api/personal/experiences/exp-1/approve"
+        self.assertEqual(self.call("POST", path)[0], 400)
+        self.engine.mode = "personal"
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/experiences/exp-1/approve")[0], 400)
+        for version in [None, "unknown", "0.1.0"]:
+            self.engine.version = version
+            status = self.call("GET", "/api/overview")[1]["engine"]
+            self.assertTrue(status["ok"])
+            self.assertFalse(status["personalExperiences"])
+            self.assertEqual(self.call("POST", path)[0], 409)
+        self.engine.old = True
+        self.assertEqual(self.call("GET", "/api/personal/memories")[0], 200)
+        self.assertFalse(self.call("POST", "/api/engine/check")[1]["personalExperiences"])
+        self.assertEqual(self.engine.calls, [])
+        self.engine.mode = "enterprise"
+        self.assertEqual(self.call("GET", "/api/workspaces/alpha/experiences")[0], 200)
+
     def test_governance_reconcile_and_offboarding(self):
         _status, body = self.call("POST", "/api/setup", {"username": "admin", "password": "password-1"})
         self.token = body["token"]
@@ -574,7 +631,9 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(by_client[watch_client["id"]]["device_id"], "watch-linlan-01")
         self.assertEqual(by_client[watch_client["id"]]["device_type"], "watch")
         self.assertEqual(by_client[plain_client["id"]]["device_id"], "")
-        self.assertEqual(self.call("GET", "/api/tokens")[1]["items"][0]["device_name"], "林岚的手表")
+        # 两次签发可能跨秒，不能假定手表令牌排在第一条。
+        listed = {item["client_id"]: item for item in self.call("GET", "/api/tokens")[1]["items"]}
+        self.assertEqual(listed[watch_client["id"]]["device_name"], "林岚的手表")
         # 接入端列表里带设备字段（按成员、名称排序：cursor、glasses、xiaoai-watch）
         self.assertEqual(
             [(c["name"], c["device_id"]) for c in detail["clients"]],
