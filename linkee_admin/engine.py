@@ -161,7 +161,7 @@ class EngineClient:
             raise EngineError("还没有填写记忆服务地址")
         opened, session = self._mcp(token, "", {
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "linkee-admin", "version": "0.2.0"}},
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "linkee-admin", "version": "0.3.0"}},
         })
         if "error" in opened:
             raise EngineError(f"记忆服务拒绝连接：{opened['error'].get('message', '')}")

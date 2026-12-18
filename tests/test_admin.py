@@ -434,6 +434,65 @@ class ApiFlowTests(unittest.TestCase):
         self.engine.mode = "enterprise"
         self.assertEqual(self.call("GET", "/api/workspaces/alpha/experiences")[0], 200)
 
+    def test_cross_client_membership_lifecycle(self):
+        self.signIn()
+        ids = {}
+        for name, role in [("a1", "admin"), ("b1", "member"), ("c1", "member")]:
+            self.call("POST", "/api/workspaces", {"name": name, "title": "团队 " + name})
+            ids[name] = self.call("POST", f"/api/workspaces/{name}/members", {"person": "alex", "role": role})[1]["id"]
+        person = "/api/people/alex"
+        clients = person + "/cross-clients"
+        data = {"name": "laptop", "workspaces": ["a1", "b1"], "workspace": "b1",
+                "roles": {"b1": "admin"}, "device_id": "pc-1", "device_type": "pc", "hours": 48}
+        self.assertEqual(self.call("POST", clients, data)[0], 409)
+        self.engine.version = "0.3.0"
+        self.assertTrue(self.call("GET", "/api/overview")[1]["engine"]["crossControls"])
+        self.assertEqual(len(self.call("GET", person)[1]["memberships"]), 3)
+        for invalid in (["a1", "a1"], ["b1"], ["b1", "other"], ["a1", "c1"], list(range(21))):
+            self.assertEqual(self.call("POST", clients, {**data, "workspaces": invalid})[0], 400)
+        status, issued = self.call("POST", clients, data)
+        self.assertEqual(status, 201, issued.get("detail"))
+        claims = verify_rs256(self.app.private.public_key(), issued["token"])
+        self.assertEqual((claims["sub"], claims["ws"], claims["wss"]), ("alex", "b1", ["a1", "b1"]))
+        self.assertEqual(claims["roles"], {"a1": "admin", "b1": "member"})
+        self.assertEqual(claims["role"], "member")
+        self.assertEqual(claims["device"]["id"], "pc-1")
+        self.assertEqual(self.store.take_reveal(issued["jti"]), "")
+        self.assertNotIn(issued["token"], json.dumps(self.call("GET", person)[1]))
+        second = self.call("POST", clients, {**data, "name": "watch", "workspaces": ["b1", "c1"]})[1]
+        role = f"/api/workspaces/a1/members/{ids['a1']}"
+        self.assertEqual(self.call("PUT", role, {"role": "member"})[0], 200)
+        self.assertEqual(self.store.cross_tokens("alex", live=True), [])
+        self.assertEqual({body["jti"] for path, body in self.engine.calls if path == "/admin/revocations"},
+                         {issued["jti"], second["jti"]})
+        self.assertEqual(len(self.call("GET", clients)[1]["items"]), 2)
+        repeat = {"client_id": issued["client_id"]}
+        new = self.call("POST", clients, repeat)[1]
+        self.assertEqual(verify_rs256(self.app.private.public_key(), new["token"])["roles"]["a1"], "member")
+        self.assertEqual(self.call("DELETE", f"/api/workspaces/b1/members/{ids['b1']}")[1]["revoked"], 1)
+        self.assertTrue(self.store.issued_one(new["jti"])["revoked_at"])
+        self.assertEqual(self.call("POST", clients, repeat)[0], 400)
+        self.assertEqual(self.call("DELETE", clients + "/" + str(issued["client_id"]))[0], 200)
+
+    def test_cross_client_migration_is_idempotent(self):
+        import sqlite3
+        from contextlib import closing
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "admin.sqlite"
+            with closing(sqlite3.connect(path, isolation_level=None)) as db:
+                db.execute("CREATE TABLE members(id INTEGER PRIMARY KEY, workspace TEXT, person TEXT, display_name TEXT, role TEXT, created_at INTEGER)")
+                db.execute("INSERT INTO members VALUES (5,'a1','alex','甲','member',2),(6,'b1','alex','乙','admin',3)")
+                db.execute("CREATE TABLE workspaces(name TEXT PRIMARY KEY,title TEXT,created_at INTEGER)")
+                db.execute("INSERT INTO workspaces VALUES ('a1','研发',1),('b1','设计',2)")
+            for _ in range(2):
+                with closing(Store(path)) as store:
+                    person = store.person("alex")
+                    self.assertEqual((person["display_name"], len(person["memberships"])), ("甲", 2))
+                    self.assertEqual(store.member(6)["display_name"], "乙")
+            self.assertTrue(path.with_suffix(".before-cross-clients.sqlite").exists())
+
     def test_project_terms_and_scoped_grants(self):
         self.signIn()
         self.call("POST", "/api/workspaces", {"name": "alpha"})

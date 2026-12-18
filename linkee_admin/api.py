@@ -104,6 +104,11 @@ def _route(handler: "Handler", method: str, path: str, query: dict[str, list[str
         return _personal_view(handler, operator, method, path.removeprefix("/api/personal/view/"), query, body)
     if path == "/api/people" and method == "GET":
         return 200, _people(handler)
+    if path.startswith("/api/people/"):
+        parts = [unquote(part) for part in path.removeprefix("/api/people/").split("/") if part]
+        if parts:
+            with app.access_lock:
+                return _person_route(app, operator, method, parts[0], parts[1:], body)
     if path == "/api/audit" and method == "GET":
         limit = _int((query.get("limit") or ["100"])[0], "条数", 1, 500)
         return 200, {"items": store.recent_audit(limit)}
@@ -123,7 +128,11 @@ def _route(handler: "Handler", method: str, path: str, query: dict[str, list[str
         found = store.workspace(unquote(matched.group(1)))
         if not found:
             raise ApiError(404, "团队不存在")
-        return _workspace_route(handler, operator, method, found, matched.group(2) or "", body, query)
+        rest = matched.group(2) or ""
+        if method != "GET" and unquote(rest.lstrip("/").split("/")[0]) in {"members", "clients", "tokens", "grants"}:
+            with app.access_lock:
+                return _workspace_route(handler, operator, method, found, rest, body, query)
+        return _workspace_route(handler, operator, method, found, rest, body, query)
     raise ApiError(404, "没有这个接口")
 
 
@@ -528,6 +537,7 @@ def _engine_status(handler: "Handler", *, include_version: bool = True) -> dict[
         "version": version,
         "libraryControls": _supports(version, (0, 1, 2)),
         "projectControls": _supports(version, (0, 2, 0)),
+        "crossControls": _supports(version, (0, 3, 0)),
         "profile": profile,
         "grants": len(policy.get("grants") or []),
         "revoked": len(policy.get("revoked") or []),
@@ -618,6 +628,58 @@ def _set_dream(handler: "Handler", operator: str, body: dict[str, Any]) -> tuple
     configured = handler.server.app.engine().set_dream(updates)
     handler.server.app.store.audit(operator, "修改沉淀时机", ", ".join(f"{key}={value}" for key, value in updates.items())[:300])
     return 200, configured
+
+
+def _person_route(
+    app: Any, operator: str, method: str, person: str, parts: list[str], body: dict[str, Any],
+) -> tuple[int, Any]:
+    store = app.store
+    record = store.person(person)
+    if not record:
+        raise ApiError(404, "人员不存在")
+    clients = store.cross_clients(person)
+    if not parts and method == "GET":
+        return 200, {**record, "clients": clients, "tokens": [_token_row(row) for row in store.cross_tokens(person)]}
+    if parts == ["cross-clients"] and method == "GET":
+        return 200, {"items": clients}
+    if parts == ["cross-clients"] and method == "POST":
+        engine = app.engine()
+        if not _supports(engine.version(), (0, 3, 0)) or engine.status().get("mode") != "enterprise":
+            raise ApiError(409, "请连接团队模式的 LinkeeMem 0.3.0 或以上版本")
+        hours = _int(body.get("hours", 24), "有效期", 1, 24 * 30)
+        if "client_id" in body:
+            client_id = _int(body["client_id"], "接入端")
+            client = next((item for item in clients if item["id"] == client_id), None)
+            if not client:
+                raise ApiError(404, "跨团队接入端不存在")
+            teams = client["workspaces"]
+        else:
+            teams = body.get("workspaces")
+        if (not isinstance(teams, list) or not 2 <= len(teams) <= 20
+                or not all(isinstance(team, str) for team in teams) or len(set(teams)) != len(teams)):
+            raise ApiError(400, "请选择 2 到 20 个不同的团队")
+        workspace = _text(body, "workspace", required=False) or teams[0]
+        if workspace not in teams:
+            raise ApiError(400, "默认团队必须包含在所选团队内")
+        if not set(teams).issubset({item["workspace"] for item in record["memberships"]}):
+            raise ApiError(400, "只能选择此人当前所在的团队，请重新选择")
+        if "client_id" not in body:
+            device = {key: _text(body, key, required=False) for key in (
+                "device_id", "device_type", "device_name", "device_platform", "device_layer",
+            )}
+            client_id = store.add_cross_client(person, _text(body, "name"), teams, device)
+        jti, token, exp = app.issue_cross(operator, person, client_id, workspace, hours)
+        return 201, {"client_id": client_id, "jti": jti, "token": token, "exp": exp}
+    if method == "DELETE" and len(parts) == 2 and parts[0] == "cross-clients":
+        client_id = _int(parts[1], "接入端")
+        if not any(item["id"] == client_id for item in clients):
+            raise ApiError(404, "跨团队接入端不存在")
+        tokens = [row for row in store.cross_tokens(person, live=True) if row["cross_client_id"] == client_id]
+        revoked = _revoke_live(app, store, tokens)
+        store.delete_cross_client(person, client_id)
+        store.audit(operator, "删除跨团队接入端", f"{person}/{client_id}，吊销 {revoked}")
+        return 200, {"ok": True, "revoked": revoked}
+    raise ApiError(404, "没有这个接口")
 
 
 def _people(handler: "Handler") -> dict[str, Any]:
@@ -776,6 +838,11 @@ def _hit(hit: dict[str, Any]) -> dict[str, Any]:
 
 
 def _reconcile(app: Any) -> tuple[dict[str, Any], bool]:
+    with app.access_lock:
+        return _sync_policy(app)
+
+
+def _sync_policy(app: Any) -> tuple[dict[str, Any], bool]:
     """引擎上的授权和未过期吊销跟平台记录不一致时，整份推过去。"""
     local = _local_policy(app.store)
     remote = app.engine().policy()
@@ -875,6 +942,8 @@ def _token_row(row: dict[str, Any]) -> dict[str, Any]:
         "jti", "client_id", "workspace", "person", "role", "client_name",
         "device_id", "device_type", "device_name", "exp", "created_at", "revoked_at",
     )
+    if row.get("cross_client_id") is not None:
+        keys += ("cross_client_id",)
     return {key: row.get(key, "") for key in keys}
 
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,6 +33,8 @@ CONTENT_TYPES = {
 class AdminApp:
     def __init__(self, store: Store, key_dir: Path, console_dir: Path = CONSOLE_DIR) -> None:
         self.store = store
+        # 签发、成员变更、策略对账按次序完成，避免吊销后又签出旧角色。
+        self.access_lock = threading.RLock()
         self.private, self.public_path = load_keys(key_dir)
         self.console_dir = console_dir
 
@@ -52,6 +55,26 @@ class AdminApp:
         client = self.store.client(client_id)
         if not client or client["workspace"] != workspace:
             raise ValueError("接入端不存在")
+        return self._issue(operator, workspace, client, hours)
+
+    def issue_cross(self, operator: str, person: str, client_id: int, workspace: str, hours: int) -> tuple[str, str, int]:
+        """按接入端登记范围和当前成员关系签发。请求中的角色不参与决策。"""
+        with self.access_lock:
+            client = next((item for item in self.store.cross_clients(person) if item["id"] == client_id), None)
+            if not client:
+                raise ValueError("跨团队接入端不存在")
+            teams = client["workspaces"]
+            if workspace not in teams or not 2 <= len(teams) <= 20 or len(set(teams)) != len(teams):
+                raise ValueError("请选择 2 到 20 个团队，并在其中指定默认团队")
+            memberships = (self.store.person(person) or {}).get("memberships", [])
+            current = {row["workspace"]: row["role"] for row in memberships}
+            if not all(team in current for team in teams):
+                raise ValueError("成员已移出部分团队，请重新选择接入端范围")
+            client["roles"] = {team: current[team] for team in teams}
+            client["role"] = current[workspace]
+            return self._issue(operator, workspace, client, hours)
+
+    def _issue(self, operator: str, workspace: str, client: dict[str, Any], hours: int) -> tuple[str, str, int]:
         if hours < 1 or hours > 24 * 30:
             raise ValueError("有效期要在 1 到 720 小时之间")
         now = int(time.time())
@@ -66,6 +89,10 @@ class AdminApp:
             "iat": now,
             "exp": exp,
         }
+        cross_id = None
+        if "roles" in client:
+            claims.update(wss=client["workspaces"], roles=client["roles"])
+            cross_id = client["id"]
         has_device = any(
             str(client.get(k) or "").strip()
             for k in ("device_id", "device_type", "device_name", "device_platform")
@@ -93,7 +120,8 @@ class AdminApp:
         token = sign_rs256(self.private, claims)
         self.store.remember_token(
             jti=jti,
-            client_id=client["id"],
+            client_id=0 if cross_id else client["id"],
+            cross_client_id=cross_id,
             workspace=workspace,
             person=client["person"],
             role=client["role"],
@@ -104,7 +132,8 @@ class AdminApp:
             exp=exp,
             token=token,
         )
-        self.store.audit(operator, "签发令牌", f"{workspace}/{client['person']}/{client['name']}")
+        scope = ",".join(client["workspaces"]) if cross_id else workspace
+        self.store.audit(operator, "签发跨团队令牌" if cross_id else "签发令牌", f"{scope}/{client['person']}/{client['name']}")
         return jti, token, exp
 
 

@@ -159,6 +159,8 @@ With LinkeeMem 0.1.2 or later, open “库设置” in a team or personal librar
 
 With LinkeeMem 0.2.0 or later, use “项目” to manage project members and owners. In “跨人阅读”, limit a grant by project, memory type or expiration and record a reason. In “操作记录”, filter by “管理员读取私有记忆” to see the last 200 private reads for a team. Team and personal libraries support glossary editing, Excel and CSV imports and optional industry packs under “术语”. See the [upgrade notes](docs/升级说明.md).
 
+With LinkeeMem 0.3.0 or later in team mode, open “成员记忆” and choose “所属团队与令牌” to review a person’s roles and issue a cross-team token. Confirm that each team uses the same identifier for the same person. Removing a member from any team or changing a role revokes all of that person’s cross-team tokens.
+
 Personal memory means something different in the two modes, and the pages keep them apart. In personal mode the whole library is yours. In team mode a personal memory is one layer that each member of a team owns; it is shown in the member memories tab of the team and on the member memories page. Opening the old library address in team mode leads to both of these.
 
 <a id="workflow"></a>

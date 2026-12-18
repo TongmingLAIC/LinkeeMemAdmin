@@ -1,7 +1,7 @@
 {
   "name": "linkeemem-admin-console",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "description": "LinkeeMem 管理平台控制台（React + antd），调用管理平台的 /api",
   "scripts": {

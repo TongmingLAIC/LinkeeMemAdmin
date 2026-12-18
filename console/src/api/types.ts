@@ -7,7 +7,7 @@ export type EngineMode = "personal" | "enterprise";
 
 export interface EngineStatus {
   url: string; hasToken: boolean; ok: boolean; message?: string; grants?: number; revoked?: number; reconciled?: boolean;
-  mode?: EngineMode; profile?: string; version?: string | null; personalExperiences?: boolean; libraryControls?: boolean; projectControls?: boolean;
+  mode?: EngineMode; profile?: string; version?: string | null; personalExperiences?: boolean; libraryControls?: boolean; projectControls?: boolean; crossControls?: boolean;
 }
 
 export interface LibrarySettings {
@@ -63,7 +63,7 @@ export interface DeviceItem {
 export interface DevicesView { workspace: string; items: DeviceItem[] }
 
 export interface IssuedToken {
-  jti: string; client_id: number; workspace: string; person: string; role: Role; client_name: string;
+  jti: string; client_id: number; cross_client_id?: number; workspace: string; person: string; role: Role; client_name: string;
   device_id?: string; device_type?: string; device_name?: string;
   exp: number; created_at: number; revoked_at: number | null;
 }
@@ -198,4 +198,13 @@ export interface EvolutionView {
 }
 
 /** 跨团队的成员和他自己的个人记忆数。personal 为 null 表示记忆服务上读不到，和 0 条区分开。 */
+export interface CrossClient {
+  id: number; person: string; name: string; workspaces: string[];
+  device_id: string; device_type: string; device_name: string; device_platform: string; device_layer: DeviceLayer;
+}
+export interface PersonDetails {
+  person: string; display_name: string;
+  memberships: { workspace: string; title: string; role: Role; display_name: string }[];
+  clients: CrossClient[]; tokens: IssuedToken[];
+}
 export interface Person { workspace: string; workspaceTitle: string; person: string; displayName: string; role: Role; personal: number | null }

@@ -1,7 +1,9 @@
-import { Empty, Table, Tag, Typography } from "antd";
+import { useState } from "react";
+import { Button, Empty, Table, Tag, Typography } from "antd";
 import { ArrowRight } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import type { Person } from "../api/types";
+import { CrossClientsDrawer } from "./CrossClientsDrawer";
+import type { Overview, Person } from "../api/types";
 import { LoadError, Page, PageHeader, RoleTag, StatRow, useAdmin } from "../components/common";
 
 type PersonRow = Person;
@@ -10,6 +12,9 @@ type PersonRow = Person;
 export function PeoplePage() {
   const navigate = useNavigate();
   const people = useAdmin<{ items: PersonRow[] }>("people", "/api/people");
+  const [person, setPerson] = useState<string>();
+  const engine = useAdmin<Overview>("overview", "/api/overview", { retry: false }).data?.engine;
+  const enabled = engine?.crossControls && engine.mode === "enterprise";
   const rows = people.data?.items ?? [];
   const known = rows.filter(item => item.personal !== null);
   return <Page>
@@ -31,8 +36,11 @@ export function PeoplePage() {
           { title: "角色", dataIndex: "role", width: 150, render: (role: PersonRow["role"]) => <RoleTag role={role} /> },
           { title: "个人记忆", dataIndex: "personal", width: 110, align: "right",
             render: (personal: number | null) => personal === null ? <Tag bordered={false}>读不到</Tag> : personal === 0 ? <Typography.Text type="secondary">0 条</Typography.Text> : <Tag color="gold" bordered={false}>{personal} 条</Tag> },
+          ...(enabled ? [{ title: "人员", key: "teams", render: (_: unknown, row: PersonRow) =>
+            <Button type="link" onClick={event => { event.stopPropagation(); setPerson(row.person); }}>所属团队与令牌</Button> }] : []),
           { title: "", key: "go", width: 40, render: () => <ArrowRight size={13} /> },
         ]} />
     </div>
+    {enabled && person && <CrossClientsDrawer person={person} onClose={() => setPerson(undefined)} />}
   </Page>;
 }

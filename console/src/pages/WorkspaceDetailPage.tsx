@@ -116,8 +116,8 @@ function MembersTab({ base, data, loading }: TabProps) {
   const [role, setRole] = useState<Role>("member");
   const [form] = Form.useForm<MemberValues>();
   const add = useWrite((values: MemberValues) => send("POST", `${base}/members`, values), "成员已添加", () => { setAdding(false); form.resetFields(); });
-  const changeRole = useWrite(() => send("PUT", `${base}/members/${editing?.id}`, { role }), "角色已更新。该成员未过期的令牌已吊销，需要重新签发。", () => setEditing(undefined));
-  const remove = useWrite((member: Member) => send("DELETE", `${base}/members/${member.id}`), "成员已移出。未过期令牌已吊销，相关授权已取消。");
+  const changeRole = useWrite(() => send("PUT", `${base}/members/${editing?.id}`, { role }), "角色已更新。本团队及该人员的所有跨团队令牌已吊销，请按新角色重新签发。", () => setEditing(undefined));
+  const remove = useWrite((member: Member) => send("DELETE", `${base}/members/${member.id}`), "成员已移出。相关授权已取消，本团队及全部跨团队令牌已吊销。请按剩余团队重签。");
   const clientsOf = (member: Member) => (data?.clients ?? []).filter(item => item.member_id === member.id);
 
   return <>
@@ -134,7 +134,7 @@ function MembersTab({ base, data, loading }: TabProps) {
         { title: "", key: "actions", width: 230, render: (_, row) => <Space size={0}>
           <Button type="link" size="small" onClick={() => { setEditing(row); setRole(row.role); }}>改角色</Button>
           <Button type="link" size="small" onClick={() => setClientFor(row)}>登记接入端</Button>
-          <Popconfirm title="移出后，这个成员未过期的令牌会吊销，接入端会删掉，涉及他的跨人授权会取消" okText="移出" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => remove.mutate(row)}>
+          <Popconfirm title="移出会吊销本团队及全部跨团队令牌，删除本团队接入端并取消相关授权。需要时请重新签发。" okText="移出" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => remove.mutate(row)}>
             <Button type="link" danger size="small">移出</Button>
           </Popconfirm>
         </Space> },
@@ -156,7 +156,7 @@ function MembersTab({ base, data, loading }: TabProps) {
     <Modal title={editing ? `修改 ${editing.display_name} 的角色` : "修改角色"} open={!!editing} onCancel={() => setEditing(undefined)}
       okText="保存" cancelText="取消" confirmLoading={changeRole.isPending} onOk={() => changeRole.mutate(undefined)} destroyOnHidden>
       <Select value={role} onChange={setRole} style={{ width: "100%" }} options={roleOptions.map(item => ({ value: item.value, label: item.label }))} />
-      <Typography.Paragraph type="secondary" style={{ margin: "12px 0 0" }}>角色写在令牌里。保存后，这个成员还在有效期内的令牌会全部吊销。</Typography.Paragraph>
+      <Typography.Paragraph type="secondary" style={{ margin: "12px 0 0" }}>修改角色会吊销该成员在本团队的有效令牌及全部跨团队令牌。请按新角色重新签发。</Typography.Paragraph>
     </Modal>
   </>;
 }

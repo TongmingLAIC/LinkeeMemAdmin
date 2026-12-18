@@ -27,6 +27,13 @@ class Store:
         self._lock = threading.Lock()
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
+        # 先备份有成员的旧库，再做增量迁移。成员表本身保留。
+        tables = {row[0] for row in self._db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "members" in tables and "people" not in tables and self._db.execute("SELECT 1 FROM members LIMIT 1").fetchone():
+            target = path.with_suffix(".before-cross-clients.sqlite")
+            if not target.exists():
+                with closing(sqlite3.connect(target)) as backup:
+                    self._db.backup(backup)
         self._db.executescript(
             """
             CREATE TABLE IF NOT EXISTS operators (
@@ -58,6 +65,27 @@ class Store:
               role TEXT NOT NULL,
               created_at INTEGER NOT NULL,
               UNIQUE(workspace, person)
+            );
+            CREATE TABLE IF NOT EXISTS people (
+              id INTEGER PRIMARY KEY,
+              person TEXT UNIQUE NOT NULL,
+              display_name TEXT NOT NULL,
+              created_at INTEGER NOT NULL
+            );
+            INSERT OR IGNORE INTO people (person, display_name, created_at)
+                SELECT person, display_name, created_at FROM members ORDER BY created_at, id;
+            CREATE TABLE IF NOT EXISTS cross_clients (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              person TEXT NOT NULL,
+              name TEXT NOT NULL,
+              device_id TEXT NOT NULL DEFAULT '',
+              device_type TEXT NOT NULL DEFAULT '',
+              device_name TEXT NOT NULL DEFAULT '',
+              device_platform TEXT NOT NULL DEFAULT '',
+              device_layer TEXT NOT NULL DEFAULT 'member',
+              workspaces TEXT NOT NULL,
+              created_at INTEGER NOT NULL,
+              UNIQUE (person, name)
             );
             CREATE TABLE IF NOT EXISTS clients (
               id INTEGER PRIMARY KEY,
@@ -117,6 +145,7 @@ class Store:
         self._add_columns(
             "issued",
             {
+                "cross_client_id": "INTEGER",
                 "device_id": "TEXT NOT NULL DEFAULT ''",
                 "device_type": "TEXT NOT NULL DEFAULT ''",
                 "device_name": "TEXT NOT NULL DEFAULT ''",
@@ -221,8 +250,49 @@ class Store:
                 """,
                 (workspace, who, display_name.strip()[:80] or who, role, int(time.time())),
             )
+            self._db.execute(
+                "INSERT OR IGNORE INTO people(person,display_name,created_at) VALUES(?,?,?)",
+                (who, display_name.strip()[:80] or who, int(time.time())),
+            )
             self._db.commit()
             return int(cursor.lastrowid)
+
+    def person(self, person: str) -> dict[str, Any] | None:
+        row = self._one("SELECT * FROM people WHERE person=?", (person,))
+        if not row:
+            return None
+        memberships = self._all(
+            "SELECT m.workspace,w.title,m.role,m.display_name FROM members m "
+            "JOIN workspaces w ON w.name=m.workspace WHERE m.person=? ORDER BY m.workspace", (person,),
+        )
+        return {**dict(row), "memberships": [dict(entry) for entry in memberships]}
+
+    def cross_clients(self, person: str) -> list[dict[str, Any]]:
+        rows = self._all("SELECT * FROM cross_clients WHERE person=? ORDER BY name", (person,))
+        return [{**dict(row), "workspaces": json.loads(row["workspaces"])} for row in rows]
+
+    def add_cross_client(self, person: str, name: str, workspaces: list[str], device: dict[str, str]) -> int:
+        with self._lock:
+            cursor = self._db.execute(
+                "INSERT INTO cross_clients(person,name,workspaces,device_id,device_type,device_name,"
+                "device_platform,device_layer,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (person, _person(name), json.dumps(workspaces), _opt_text(device.get("device_id", "")),
+                 _device_type(device.get("device_type", "")), _opt_text(device.get("device_name", "")),
+                 _opt_text(device.get("device_platform", ""), 40),
+                 "team" if device.get("device_layer") == "team" else "member", int(time.time())),
+            )
+            return int(cursor.lastrowid)
+
+    def delete_cross_client(self, person: str, client_id: int) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM cross_clients WHERE person=? AND id=?", (person, client_id))
+
+    def cross_tokens(self, person: str, *, live: bool = False) -> list[dict[str, Any]]:
+        rows = self._all(
+            "SELECT * FROM issued WHERE person=? AND cross_client_id IS NOT NULL ORDER BY created_at DESC",
+            (person,),
+        )
+        return [dict(row) for row in rows if not live or (not row["revoked_at"] and row["exp"] > time.time())]
 
     def members(self, workspace: str) -> list[dict[str, Any]]:
         return [
@@ -304,8 +374,8 @@ class Store:
                 """
                 INSERT INTO issued (
                   jti, client_id, workspace, person, role, client_name,
-                  device_id, device_type, device_name, exp, created_at, revoked_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                  device_id, device_type, device_name, exp, created_at, revoked_at, cross_client_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
                 """,
                 (
                     fields["jti"],
@@ -319,9 +389,11 @@ class Store:
                     str(fields.get("device_name") or ""),
                     fields["exp"],
                     int(time.time()),
+                    fields.get("cross_client_id"),
                 ),
             )
-            self._db.execute("INSERT INTO reveals (jti, token) VALUES (?, ?)", (fields["jti"], fields["token"]))
+            if not fields.get("cross_client_id"):
+                self._db.execute("INSERT INTO reveals (jti, token) VALUES (?, ?)", (fields["jti"], fields["token"]))
             self._db.commit()
 
     def take_reveal(self, jti: str) -> str:
@@ -338,7 +410,7 @@ class Store:
             dict(row)
             for row in self._all(
                 """
-                SELECT jti, client_id, workspace, person, role, client_name,
+                SELECT jti, client_id, cross_client_id, workspace, person, role, client_name,
                        device_id, device_type, device_name, exp, created_at, revoked_at
                 FROM issued WHERE workspace = ? ORDER BY created_at DESC
                 """,
@@ -351,7 +423,7 @@ class Store:
             dict(row)
             for row in self._all(
                 """
-                SELECT jti, client_id, workspace, person, role, client_name,
+                SELECT jti, client_id, cross_client_id, workspace, person, role, client_name,
                        device_id, device_type, device_name, exp, created_at, revoked_at
                 FROM issued ORDER BY created_at DESC
                 """
@@ -399,7 +471,12 @@ class Store:
     def live_issued(self, workspace: str, *, person: str = "", client_id: int | None = None) -> list[dict[str, Any]]:
         now = time.time()
         rows = []
+        # 人员变动影响所有跨团队令牌，即使对应的团队不是默认团队。
+        if person and client_id is None:
+            rows.extend(self.cross_tokens(person, live=True))
         for row in self.issued(workspace):
+            if person and row["cross_client_id"] is not None:
+                continue
             if row["revoked_at"] or int(row["exp"]) <= now:
                 continue
             if person and row["person"] != person:
