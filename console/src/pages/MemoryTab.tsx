@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Alert, App, Button, Drawer, Empty, Input, Popconfirm, Select, Space, Statistic, Tag, Typography } from "antd";
 import { RefreshCw, Search, Send, Users } from "lucide-react";
 import { send } from "../api/client";
-import { deviceTypeLabel, type DeviceItem, type Member, type MemoryDetail, type MemoryItem, type RecallColumn, type RecallHit } from "../api/types";
+import { deviceTypeLabel, type DeviceItem, type Member, type MemoryDetail, type MemoryItem, type Overview, type RecallColumn, type RecallHit } from "../api/types";
 import { errorText, formatTime, Mono, relativeTime, RoleTag, useAdmin, useSession } from "../components/common";
 import { countLabel, DeviceTag, emptyFilters, FacetBar, LayerTag, memoryQuery, MemoryList, MemoryTags, type MemoryFilters } from "../components/MemoryFacets";
 
@@ -112,7 +112,8 @@ export function MemoryDrawer({ base, itemId, onClose, allowHardDelete = false, o
   const [draft, setDraft] = useState("");
   useEffect(() => { if (detail.data?.content != null) setDraft(detail.data.content); }, [detail.data?.content, itemId]);
   const item = itemId ?? "";
-  const save = useWrite(), archive = useWrite(), restore = useWrite(), remove = useWrite();
+  const save = useWrite(), archive = useWrite(), restore = useWrite(), remove = useWrite(), pin = useWrite();
+  const engine = useAdmin<Overview>("overview", "/api/overview", { enabled: !!itemId, retry: false }).data?.engine;
   const data = detail.data;
   const archived = data?.recordStatus === "archived";
   const lastRecalled = seconds(data?.lastRecalledAt);
@@ -121,6 +122,10 @@ export function MemoryDrawer({ base, itemId, onClose, allowHardDelete = false, o
     : <Mono>{id.slice(0, 8)}</Mono>;
   return <Drawer title="记忆全文" open={!!itemId} onClose={onClose} width={560} destroyOnClose
     extra={data && <Space>
+      {engine?.libraryControls && !archived && <Button loading={pin.isPending} onClick={() => pin.mutate({
+        run: () => send("POST", `${base}/memories/${encodeURIComponent(item)}/pin`, { pinned: !data.pinned }),
+        done: data.pinned ? "已取消置顶" : "记忆已置顶",
+      })}>{data.pinned ? "取消置顶" : "置顶"}</Button>}
       <Button type="primary" disabled={!draft.trim() || draft === data.content} loading={save.isPending}
         onClick={() => save.mutate({ run: () => send("PUT", `${base}/memories/${encodeURIComponent(item)}`, { content: draft }), done: "正文已保存" })}>保存</Button>
       {archived

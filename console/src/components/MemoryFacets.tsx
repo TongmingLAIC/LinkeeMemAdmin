@@ -63,6 +63,7 @@ const REVIEW: Record<string, { label: string; color: string }> = {
 
 export function MemoryTags({ item }: { item: MemoryItem }) {
   return <span className="memory-tags">
+    {item.pinned && <Tag color="gold" bordered={false}>已置顶</Tag>}
     <KindTag kind={item.kind} />
     <LayerTag layer={item.layer} person={item.layer === "member" ? item.person : undefined} />
     <DeviceTag device={item.device} />

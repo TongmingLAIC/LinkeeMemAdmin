@@ -155,6 +155,8 @@ When LinkeeMem has no team public key, enter its shared token `LINKEE_MCP_TOKEN`
 
 With LinkeeMem 0.1.1 or later, expand “待评测经验” at the top of the library to view, edit, approve or reject experiences. Approval publishes a skill in the current library by default. Clear the checkbox to approve only. The connection page shows the version reported by `/health`. If the engine is older or its version is unknown, the console hides personal review and keeps the existing memory controls available.
 
+With LinkeeMem 0.1.2 or later, open “库设置” in a team or personal library to set the team memory share for mixed recall. Existing rankings stay in effect until you save this setting. Open a memory to pin or unpin it. An experience shows five quality scores, a version and a summary of changes when available. “回滚上一版” restores the previous approved revision by the same author, including its skill publication state, and archives the current revision.
+
 Personal memory means something different in the two modes, and the pages keep them apart. In personal mode the whole library is yours. In team mode a personal memory is one layer that each member of a team owns; it is shown in the member memories tab of the team and on the member memories page. Opening the old library address in team mode leads to both of these.
 
 <a id="workflow"></a>

@@ -89,9 +89,12 @@ def _route(handler: "Handler", method: str, path: str, query: dict[str, list[str
             return 200, _save_settings(handler, operator, body)
     if path == "/api/engine/check" and method == "POST":
         return 200, _engine_status(handler)
-    if path == "/api/personal/experiences" or path.startswith("/api/personal/experiences/"):
+    if path.startswith("/api/personal/"):
         parts = [unquote(part) for part in path.removeprefix("/api/personal/").split("/") if part]
-        return _experience_route(handler, operator, method, None, parts, body)
+        if _library_action(parts, method):
+            return _library_route(handler, operator, method, None, parts, body)
+        if parts[:1] == ["experiences"]:
+            return _experience_route(handler, operator, method, None, parts, body)
     if path == "/api/personal/memories" and method == "GET":
         return 200, {"items": _personal_memories(handler, query)}
     if path.startswith("/api/personal/memories/") and method in {"GET", "PUT", "POST", "DELETE"}:
@@ -226,6 +229,8 @@ def _workspace_route(
             store.delete_grant(name, reader, subject)
             store.audit(operator, "取消授权", f"{name}:{reader}->{subject}")
         return 200, {"ok": True}
+    if _library_action(parts, method):
+        return _library_route(handler, operator, method, name, parts, body)
     if parts == ["memories"] and method == "GET":
         limit = _int((query.get("limit") or ["200"])[0], "条数", 1, 1000)
         return 200, {
@@ -328,10 +333,59 @@ def _workspace_route(
     raise ApiError(404, "没有这个接口")
 
 
-def _supports_personal_review(version: str | None) -> bool:
+def _supports(version: str | None, minimum: tuple[int, int, int]) -> bool:
     if not version or not re.fullmatch(r"[0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8}", version):
         return False
-    return tuple(map(int, version.split("."))) >= (0, 1, 1)
+    return tuple(map(int, version.split("."))) >= minimum
+
+
+def _library_action(parts: list[str], method: str) -> bool:
+    if parts == ["settings"]:
+        return method in {"GET", "POST"}
+    return method == "POST" and len(parts) == 3 and (parts[0], parts[2]) in {
+        ("experiences", "rollback"), ("memories", "pin"),
+    }
+
+
+def _library_route(
+    handler: "Handler", operator: str, method: str, name: str | None, parts: list[str], body: dict[str, Any],
+) -> tuple[int, Any]:
+    """团队和个人共用的库管理操作。版本、模式和库名都由服务端核对。"""
+    app = handler.server.app
+    engine = app.engine()
+    if not _supports(engine.version(), (0, 1, 2)):
+        raise ApiError(409, "此操作需要 LinkeeMem 0.1.2 或以上版本，请检查记忆服务连接")
+    status = engine.status()
+    if name is None:
+        if status.get("mode") != "personal":
+            raise ApiError(400, "请在当前团队里管理记忆")
+        name = str(status.get("profile") or "shared")
+    elif status.get("mode") != "enterprise":
+        raise ApiError(400, "请到当前记忆库操作")
+    if parts == ["settings"]:
+        if method == "GET":
+            return 200, engine.library_settings(name)
+        settings = body.get("settings")
+        if not isinstance(settings, dict):
+            raise ApiError(400, "请提交 settings 对象")
+        if "recall.layer_quota" in settings:
+            value = settings["recall.layer_quota"]
+            if type(value) not in (int, float) or not 0 <= value <= 1:
+                raise ApiError(400, "团队召回比例应在 0 到 1 之间")
+        result = engine.library_settings(name, settings)
+        app.store.audit(operator, "修改库设置", name)
+        return 200, result
+    item_id = parts[1]
+    if parts[0] == "memories":
+        pinned = body.get("pinned")
+        if not isinstance(pinned, bool):
+            raise ApiError(400, "请用布尔值指定 pinned")
+        result = engine.pin_memory(name, item_id, pinned)
+        app.store.audit(operator, "置顶记忆" if pinned else "取消置顶", f"{name}/{item_id}")
+    else:
+        result = engine.rollback_experience(name, item_id)
+        app.store.audit(operator, "回滚经验", f"{name}/{item_id}")
+    return 200, result
 
 
 def _experience_route(
@@ -350,7 +404,7 @@ def _experience_route(
     if name is None:
         if status.get("mode") != "personal":
             raise ApiError(400, "当前记忆服务是团队模式，请到团队里审批经验")
-        if not _supports_personal_review(version):
+        if not _supports(version, (0, 1, 1)):
             raise ApiError(409, "个人经验审批需要 LinkeeMem 0.1.1 或以上版本，请检查记忆服务连接")
         name = str(status.get("profile") or "shared")
     elif status.get("mode") == "personal":
@@ -413,7 +467,8 @@ def _engine_status(handler: "Handler", *, include_version: bool = True) -> dict[
             "ok": True,
             "mode": "personal",
             "version": version,
-            "personalExperiences": _supports_personal_review(version),
+            "libraryControls": _supports(version, (0, 1, 2)),
+            "personalExperiences": _supports(version, (0, 1, 1)),
             "profile": profile,
             "grants": 0,
             "revoked": 0,
@@ -429,6 +484,7 @@ def _engine_status(handler: "Handler", *, include_version: bool = True) -> dict[
         "ok": True,
         "mode": mode,
         "version": version,
+        "libraryControls": _supports(version, (0, 1, 2)),
         "profile": profile,
         "grants": len(policy.get("grants") or []),
         "revoked": len(policy.get("revoked") or []),

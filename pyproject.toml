@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "linkeemem-admin"
-version = "0.1.1"
+version = "0.1.2"
 description = "LinkeeMem 管理平台，独立于记忆服务"
 license = "Apache-2.0"
 requires-python = ">=3.11"

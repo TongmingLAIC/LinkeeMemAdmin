@@ -4,13 +4,14 @@ import { Alert, App, Button, Checkbox, Drawer, Empty, Form, Input, Modal, Popcon
 import { ArrowRight, KeyRound, Plus, RefreshCw } from "lucide-react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ApiError, send } from "../api/client";
-import { DEVICE_TYPES, deviceTypeLabel, type ApproveResult, type Client, type DeviceLayer, type DeviceType, type Experience, type IssuedToken, type Member, type Role, type WorkspaceDetail } from "../api/types";
+import { DEVICE_TYPES, deviceTypeLabel, type ApproveResult, type Client, type DeviceLayer, type DeviceType, type Experience, type IssuedToken, type Member, type Overview, type Role, type WorkspaceDetail } from "../api/types";
 import { errorText, formatTime, LoadError, Mono, Page, PageHeader, relativeTime, RoleTag, roleOptions, StatRow, TokenStateTag, tokenState, untilTime, useAdmin, useSession } from "../components/common";
 import { IssueTokenModal } from "../components/TokenModals";
 import { DimensionViews } from "../components/DimensionViews";
+import { LibrarySettingsPage } from "./LibrarySettingsPage";
 import { MemberMemoryTab, TeamMemoryTab } from "./MemoryTab";
 
-type TabKey = "team-memory" | "member-memory" | "resources" | "members" | "clients" | "tokens" | "grants" | "experiences";
+type TabKey = "team-memory" | "member-memory" | "resources" | "members" | "clients" | "tokens" | "grants" | "experiences" | "settings";
 const TABS: TabKey[] = ["team-memory", "member-memory", "resources", "members", "clients", "tokens", "grants", "experiences"];
 
 export function WorkspaceDetailPage() {
@@ -20,8 +21,10 @@ export function WorkspaceDetailPage() {
   const detail = useAdmin<WorkspaceDetail>("workspace", base, { retry: false });
   // 当前标签和选中的成员记在地址栏里：「成员记忆」页可以把人直接带到某个团队的某个成员。
   const [params, setParams] = useSearchParams();
+  const controls = useAdmin<Overview>("overview", "/api/overview", { retry: false }).data?.engine.libraryControls;
   const requested = params.get("tab") as TabKey | null;
-  const tab: TabKey = requested && TABS.includes(requested) ? requested : "team-memory";
+  const tab: TabKey = requested === "settings" && controls ? "settings"
+    : requested && TABS.includes(requested) ? requested : "team-memory";
   const person = params.get("person") ?? "";
   const setTab = (next: TabKey) => {
     const query = new URLSearchParams(params);
@@ -67,6 +70,7 @@ export function WorkspaceDetailPage() {
         { key: "tokens", label: `令牌 ${data ? data.tokens.length : ""}`, children: <TokensTab base={base} data={data} loading={detail.isLoading} onGoClients={() => setTab("clients")} /> },
         { key: "grants", label: `跨人阅读 ${data ? data.grants.length : ""}`, children: <GrantsTab base={base} data={data} loading={detail.isLoading} /> },
         { key: "experiences", label: "待评测经验", children: <ExperiencesTab base={base} active={tab === "experiences"} /> },
+        ...(controls ? [{ key: "settings", label: "库设置", children: <LibrarySettingsPage base={base} /> }] : []),
       ]} />
     </div>
     <IssueTokenModal workspace={name} client={issuing} onClose={() => setIssuing(undefined)} />
@@ -326,6 +330,7 @@ export function approveNotice(result: ApproveResult | undefined, personal = fals
 }
 
 export function ExperienceDrawer({ base, itemId, onClose }: { base: string; itemId?: string; onClose: () => void }) {
+  const controls = useAdmin<Overview>("overview", "/api/overview", { enabled: !!itemId, retry: false }).data?.engine?.libraryControls;
   const detail = useAdmin<Experience>("experience", `${base}/experiences/${encodeURIComponent(itemId ?? "")}`, { enabled: !!itemId, retry: false });
   const [content, setContent] = useState(""), [name, setName] = useState(""), [description, setDescription] = useState("");
   const personal = base === "/api/personal";
@@ -350,6 +355,11 @@ export function ExperienceDrawer({ base, itemId, onClose }: { base: string; item
     result => approveNotice(result, personal),
     onClose,
   );
+  const rollback = useWrite(
+    () => send<{ version: string }>("POST", `${base}/experiences/${encodeURIComponent(itemId ?? "")}/rollback`),
+    result => `已恢复版本 ${result.version}`,
+    onClose,
+  );
   const reject = useWrite(
     () => send("POST", `${base}/experiences/${encodeURIComponent(itemId ?? "")}/reject`),
     "已驳回并归档，待评测列表里不再显示",
@@ -359,6 +369,10 @@ export function ExperienceDrawer({ base, itemId, onClose }: { base: string; item
   const tag = statusTags[item?.status ?? ""];
   return <Drawer title={item?.name || "经验全文"} open={!!itemId} onClose={onClose} width={680} destroyOnClose
     extra={item && <Space>
+      {controls && item.canRollback && <Popconfirm title="恢复上一版和当时的技能发布状态？当前版本将归档。"
+        okText="回滚" cancelText="取消" onConfirm={() => rollback.mutate(undefined)}>
+        <Button loading={rollback.isPending}>回滚上一版</Button>
+      </Popconfirm>}
       {pending && <Button disabled={!content.trim()} loading={save.isPending} onClick={() => save.mutate(undefined)}>保存</Button>}
       {pending && <Popconfirm title="驳回后这条经验会归档，待评测列表里不再显示" okText="驳回" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => reject.mutate(undefined)}>
         <Button danger loading={reject.isPending}>驳回</Button>
@@ -375,6 +389,21 @@ export function ExperienceDrawer({ base, itemId, onClose }: { base: string; item
         <Tag color={tag?.color ?? "default"} bordered={false}>{tag?.label ?? item.status ?? "—"}</Tag>
         {item.skillName && <Tag color="purple" bordered={false}>技能 <Mono>{item.skillName}</Mono></Tag>}
       </Space>
+      {!!item.unverified?.length && <Alert type="warning" showIcon message="以下命令未在工具记录中核实"
+        description={item.unverified.map(command => <div key={command}><Mono>{command}</Mono></div>)} />}
+      {controls && <div style={{ marginBottom: 16 }}>
+        <Space wrap>
+          {item.version && <Tag>版本 {item.version}</Tag>}
+          {item.draft && <Tag color="warning">草稿</Tag>}
+          <strong>评分 {item.qualityScore == null ? "—" : `${item.qualityScore} / 10`}</strong>
+        </Space>
+        {item.changeSummary && <p>{item.changeSummary}</p>}
+        {item.qualityScore != null && <div style={{ marginTop: 8 }}>
+          {Object.entries({ triggers: "触发条件", steps: "步骤", pitfalls: "踩坑依据", reusable: "复用性", safe: "安全性" })
+            .map(([key, label]) => <Tag key={key}>{label} {item.qualityDetail?.[key] ?? "—"} / 2</Tag>)}
+          {item.qualityNotes && <p>{item.qualityNotes}</p>}
+        </div>}
+      </div>}
       {(item.supersedes || item.replacedBy) && <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
         {item.supersedes && <>这一版替换了旧版 <Mono>{item.supersedes}</Mono>。</>}
         {item.replacedBy && <>作者后来又修订过，这一版已被 <Mono>{item.replacedBy}</Mono> 替换。</>}

@@ -7,7 +7,11 @@ export type EngineMode = "personal" | "enterprise";
 
 export interface EngineStatus {
   url: string; hasToken: boolean; ok: boolean; message?: string; grants?: number; revoked?: number; reconciled?: boolean;
-  mode?: EngineMode; profile?: string; version?: string | null; personalExperiences?: boolean;
+  mode?: EngineMode; profile?: string; version?: string | null; personalExperiences?: boolean; libraryControls?: boolean;
+}
+
+export interface LibrarySettings {
+  workspace: string; settings: { "recall.layer_quota": number }; ignored: string[]; configured?: string[];
 }
 
 export interface WorkspaceSummary {
@@ -75,7 +79,8 @@ export interface WorkspaceDetail {
 export interface Experience {
   id: string; name?: string; description?: string; person?: string; status?: string; layer?: Layer;
   excerpt?: string; content?: string; scripts?: unknown[]; references?: unknown[]; recordStatus?: string; createdAt?: number;
-  qualityScore?: number | null;
+  qualityScore?: number | null; qualityDetail?: Record<string, number>; qualityNotes?: string; draft?: boolean;
+  version?: string; changeSummary?: string; canRollback?: boolean; unverified?: string[]; redacted?: number;
   /** 修订关系：这一版替换了哪一版，之后哪一版接着替换了它。 */
   supersedes?: string; replacedBy?: string;
   /** 通过时发布成的团队技能的名字。 */
@@ -95,7 +100,7 @@ export type Layer = "team" | "member";
 /** 记忆服务管理接口列出的一条记忆。createdAt 是 Unix 秒（可能带小数），occurredAt 是 ISO 时间。 */
 export interface MemoryItem {
   id: string; kind: string; layer: Layer; person: string; agent: string; status: string;
-  device?: DeviceInfo;
+  device?: DeviceInfo; pinned?: boolean;
   recordStatus?: string; supersedes?: string; excerpt?: string; content?: string; createdAt: number;
   recallCount?: number; lastRecalledAt?: number | string; occurredAt?: string; updatedAt?: number;
 }

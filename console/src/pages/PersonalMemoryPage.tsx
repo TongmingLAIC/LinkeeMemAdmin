@@ -7,6 +7,7 @@ import { errorText, LoadError, Page, PageHeader, StatRow, useAdmin } from "../co
 import { DimensionViews } from "../components/DimensionViews";
 import { ByDayBars, countLabel, emptyFilters, FacetBar, KindStrip, MemoryList, memoryQuery, ShareBar, type MemoryFilters } from "../components/MemoryFacets";
 import { ExperiencesTab } from "./WorkspaceDetailPage";
+import { LibrarySettingsPage } from "./LibrarySettingsPage";
 import { MemoryDrawer } from "./MemoryTab";
 
 /** 个人模式的记忆库：引擎只有这一个库。团队模式下没有这种库，这里把人引到团队和成员记忆去。 */
@@ -30,6 +31,9 @@ export function PersonalMemoryPage() {
     {personal && <>
       {engine.personalExperiences && <Collapse destroyOnHidden items={[{
         key: "experiences", label: "待评测经验", children: <ExperiencesTab base="/api/personal" active />,
+      }]} />}
+      {engine.libraryControls && <Collapse destroyOnHidden items={[{
+        key: "settings", label: "库设置", children: <LibrarySettingsPage base="/api/personal" />,
       }]} />}
       <LibraryBody profile={engine.profile ?? "shared"} />
     </>}

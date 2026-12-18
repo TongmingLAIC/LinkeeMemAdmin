@@ -47,6 +47,17 @@ class EngineClient:
     def revoke_grant(self, workspace: str, reader: str, subject: str) -> None:
         self._send("DELETE", "/admin/grants", {"workspace": workspace, "reader": reader, "subject": subject})
 
+    def library_settings(self, workspace: str, updates: dict[str, Any] | None = None) -> dict[str, Any]:
+        if updates is None:
+            return self._send("GET", f"/admin/settings?workspace={quote(workspace)}")
+        return self._send("POST", "/admin/settings", {"workspace": workspace, "settings": updates})
+
+    def pin_memory(self, workspace: str, item_id: str, pinned: bool) -> dict[str, Any]:
+        return self._send("POST", "/admin/memories/pin", {"workspace": workspace, "id": item_id, "pinned": pinned})
+
+    def rollback_experience(self, workspace: str, item_id: str) -> dict[str, Any]:
+        return self._send("POST", "/admin/experiences/rollback", {"workspace": workspace, "id": item_id})
+
     def experiences(self, workspace: str) -> list[dict[str, Any]]:
         payload = self._send("GET", f"/admin/experiences?workspace={quote(workspace)}")
         items = payload.get("items")
@@ -143,7 +154,7 @@ class EngineClient:
             raise EngineError("还没有填写记忆服务地址")
         opened, session = self._mcp(token, "", {
             "jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "linkee-admin", "version": "0.1.1"}},
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "linkee-admin", "version": "0.1.2"}},
         })
         if "error" in opened:
             raise EngineError(f"记忆服务拒绝连接：{opened['error'].get('message', '')}")

@@ -40,6 +40,10 @@ class EngineHandler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         path = parsed.path
+        if path == "/admin/settings":
+            workspace = parse_qs(parsed.query)["workspace"][0]
+            self._json({"workspace": workspace, "settings": {"recall.layer_quota": 0.5}, "ignored": []})
+            return
         if path == "/admin/status":
             mode = getattr(self.server, "mode", "enterprise")
             self._json({"mode": mode, "profile": getattr(self.server, "profile", "shared")})
@@ -425,6 +429,34 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(self.engine.calls, [])
         self.engine.mode = "enterprise"
         self.assertEqual(self.call("GET", "/api/workspaces/alpha/experiences")[0], 200)
+
+    def test_library_controls_follow_mode_version_and_profile(self):
+        self.signIn()
+        self.call("POST", "/api/workspaces", {"name": "alpha"})
+        team = "/api/workspaces/alpha"
+        personal = "/api/personal"
+        self.assertFalse(self.call("GET", "/api/overview")[1]["engine"]["libraryControls"])
+        self.assertEqual(self.call("GET", team + "/settings")[0], 409)
+        self.assertEqual(self.call("POST", team + "/experiences/exp-1/rollback")[0], 409)
+        self.engine.version = "0.1.2"
+        self.assertTrue(self.call("GET", "/api/overview")[1]["engine"]["libraryControls"])
+        self.assertEqual(self.call("GET", personal + "/settings")[0], 400)
+        for base, workspace, mode in [(team, "alpha", "enterprise"), (personal, "mine", "personal")]:
+            self.engine.mode, self.engine.profile = mode, "mine"
+            self.assertEqual(self.call("GET", base + "/settings?workspace=other")[1]["workspace"], workspace)
+            self.assertEqual(self.call("POST", base + "/memories/m-1/pin", {"pinned": "false"})[0], 400)
+            self.assertEqual(self.call("POST", base + "/settings", {"settings": {"recall.layer_quota": 1.1}})[0], 400)
+            settings = {"recall.layer_quota": 0.25}
+            for route, expected, payload in [
+                ("/settings", "/admin/settings", {"settings": settings}),
+                ("/memories/m-1/pin", "/admin/memories/pin", {"id": "m-1", "pinned": False}),
+                ("/experiences/exp-1/rollback", "/admin/experiences/rollback", {"id": "exp-1"}),
+            ]:
+                self.assertEqual(self.call("POST", base + route, {**payload, "workspace": "other"})[0], 200)
+                self.assertEqual(self.engine.calls[-1], (expected, {**payload, "workspace": workspace}))
+        self.assertEqual(self.call("POST", team + "/memories/m-1/pin", {"pinned": True})[0], 400)
+        self.assertTrue({"回滚经验", "取消置顶", "修改库设置"}.issubset(
+            {event["action"] for event in self.store.recent_audit(10)}))
 
     def test_governance_reconcile_and_offboarding(self):
         _status, body = self.call("POST", "/api/setup", {"username": "admin", "password": "password-1"})
