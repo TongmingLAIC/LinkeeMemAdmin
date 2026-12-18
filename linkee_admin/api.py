@@ -366,6 +366,7 @@ def _library_action(parts: list[str], method: str) -> bool:
     if ("/".join(parts), method) in {
         ("terms", "GET"), ("terms", "POST"), ("terms/import", "POST"), ("terms/delete", "POST"),
         ("projects", "GET"), ("projects", "PUT"), ("private-audit", "GET"),
+        ("events", "GET"), ("event", "GET"),
         ("records", "GET"), ("records/archive", "POST"), ("shares", "GET"),
         ("shares/approve", "POST"), ("shares/reject", "POST"),
     }:
@@ -386,6 +387,9 @@ def _library_route(
     engine = app.engine()
     version = engine.version()
     resource = "/".join(parts)
+    event_feature = parts[0] in {"events", "event"}
+    if event_feature and not _supports(version, (0, 5, 0)):
+        raise ApiError(409, "事件浏览需要 LinkeeMem 0.5.0 或以上版本")
     record_feature = parts[0] in {"records", "shares"}
     if record_feature and not _supports(version, (0, 4, 0)):
         raise ApiError(409, "记录管理与共享审批需要 LinkeeMem 0.4.0 或以上版本")
@@ -403,6 +407,12 @@ def _library_route(
         name = str(status.get("profile") or "shared")
     elif status.get("mode") != "enterprise":
         raise ApiError(400, "请到当前记忆库操作")
+    if event_feature:
+        keys = ("cursor", "between") if resource == "events" else ("id", "key", "cursor")
+        params = {key: query[key] for key in keys if key in query}
+        if resource == "event" and ("key" in params) == ("id" in params):
+            raise ApiError(400, "请提供事件编号或单号")
+        return 200, engine.library_resource(method, resource, name, {}, query=params)
     if record_feature:
         filters = {key: query[key] for key in ("person", "type", "between", "cursor") if key in query} if resource == "records" else {}
         if resource == "records/archive":
@@ -445,6 +455,12 @@ def _library_route(
         settings = body.get("settings")
         if not isinstance(settings, dict):
             raise ApiError(400, "请提交 settings 对象")
+        if "recall.include" in settings:
+            if not _supports(version, (0, 5, 0)):
+                raise ApiError(409, "默认召回内容需要 LinkeeMem 0.5.0 或以上版本")
+            includes = settings["recall.include"]
+            if not isinstance(includes, list) or not includes or not all(value in ("memory", "records", "events", "evidence") for value in includes):
+                raise ApiError(400, "请至少选择一项有效的召回内容")
         if "recall.layer_quota" in settings:
             value = settings["recall.layer_quota"]
             if type(value) not in (int, float) or not 0 <= value <= 1:
@@ -546,6 +562,7 @@ def _engine_status(handler: "Handler", *, include_version: bool = True) -> dict[
             "version": version,
             "libraryControls": _supports(version, (0, 1, 2)),
             "projectControls": _supports(version, (0, 2, 0)),
+            "eventControls": _supports(version, (0, 5, 0)),
             "recordControls": _supports(version, (0, 4, 0)),
             "personalExperiences": _supports(version, (0, 1, 1)),
             "profile": profile,
@@ -566,6 +583,7 @@ def _engine_status(handler: "Handler", *, include_version: bool = True) -> dict[
         "libraryControls": _supports(version, (0, 1, 2)),
         "projectControls": _supports(version, (0, 2, 0)),
         "crossControls": _supports(version, (0, 3, 0)),
+        "eventControls": _supports(version, (0, 5, 0)),
         "recordControls": _supports(version, (0, 4, 0)),
         "profile": profile,
         "grants": len(policy.get("grants") or []),

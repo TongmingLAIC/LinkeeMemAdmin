@@ -1,23 +1,25 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { App, Button, InputNumber, Select, Space, Switch, Tag, Typography } from "antd";
+import { App, Button, Checkbox, InputNumber, Select, Space, Switch, Tag, Typography } from "antd";
 import { send } from "../api/client";
-import type { LibrarySettings } from "../api/types";
+import type { LibrarySettings, RecallInclude } from "../api/types";
 import { errorText, LoadError, useAdmin, useSession } from "../components/common";
 
-export function LibrarySettingsPage({ base }: { base: string }) {
+export function LibrarySettingsPage({ base, eventControls }: { base: string; eventControls?: boolean }) {
   const url = `${base}/settings`;
   const { message } = App.useApp();
   const account = useSession()?.user.username;
   const client = useQueryClient();
   const settings = useAdmin<LibrarySettings>("library-settings", url, { retry: false });
   const enabled = settings.data?.configured?.includes("recall.layer_quota");
+  const [include, setInclude] = useState<RecallInclude[]>();
   const [quota, setQuota] = useState<number | null>();
   const value = quota === undefined ? settings.data?.settings["recall.layer_quota"] : quota;
   const save = useMutation({
     mutationFn: (updates: Partial<LibrarySettings["settings"]>) => send<LibrarySettings>("POST", url, { settings: updates }),
     onSuccess: (result, updates) => {
       client.setQueryData([account, "library-settings", url], result);
+      if ("recall.include" in updates) setInclude(undefined);
       if ("recall.layer_quota" in updates) setQuota(undefined);
       if (result.ignored?.length) message.warning("引擎未应用此设置");
       else message.success("已保存当前库的设置");
@@ -39,6 +41,15 @@ export function LibrarySettingsPage({ base }: { base: string }) {
       <Button type="primary" loading={save.isPending} disabled={value == null || !settings.data}
         onClick={() => value != null && save.mutate({ "recall.layer_quota": value })}>保存设置</Button>
     </Space>
+    {eventControls && settings.data && <Space wrap style={{ display: "flex", marginTop: 16 }}>
+      <span>默认召回内容</span>
+      <Checkbox.Group<RecallInclude> value={include ?? settings.data.settings["recall.include"] ?? ["memory"]}
+        onChange={setInclude} disabled={save.isPending}
+        options={[{ value: "memory", label: "记忆" }, { value: "records", label: "记录" },
+          { value: "events", label: "事件" }, { value: "evidence", label: "证据" }]} />
+      <Button disabled={!include?.length || save.isPending}
+        onClick={() => include && save.mutate({ "recall.include": include })}>保存召回内容</Button>
+    </Space>}
     {typeof settings.data?.settings["terms.protect"] === "boolean" && <div style={{ marginTop: 16 }}>
       <Space>
         <label htmlFor="protect-terms">生成经验时保护术语</label>

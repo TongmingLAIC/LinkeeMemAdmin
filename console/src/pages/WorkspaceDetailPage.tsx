@@ -9,11 +9,12 @@ import { errorText, formatTime, LoadError, Mono, Page, PageHeader, relativeTime,
 import { IssueTokenModal } from "../components/TokenModals";
 import { DimensionViews } from "../components/DimensionViews";
 import { ProjectsPage, TermsPage } from "./EnterprisePages";
+import { EventsPage } from "./EventsPage";
 import { RecordsPage, SharesPage } from "./RecordsPages";
 import { LibrarySettingsPage } from "./LibrarySettingsPage";
 import { MemberMemoryTab, TeamMemoryTab } from "./MemoryTab";
 
-type TabKey = "team-memory" | "member-memory" | "resources" | "members" | "clients" | "tokens" | "grants" | "experiences" | "settings" | "projects" | "terms" | "records" | "shares";
+type TabKey = "team-memory" | "member-memory" | "resources" | "members" | "clients" | "tokens" | "grants" | "experiences" | "settings" | "projects" | "terms" | "records" | "shares" | "events";
 const TABS: TabKey[] = ["team-memory", "member-memory", "resources", "members", "clients", "tokens", "grants", "experiences"];
 
 export function WorkspaceDetailPage() {
@@ -28,6 +29,7 @@ export function WorkspaceDetailPage() {
   const expanded = engine?.projectControls && engine.mode === "enterprise";
   const requested = params.get("tab") as TabKey | null;
   const tab: TabKey = requested === "settings" && controls ? "settings"
+    : requested === "events" && engine?.eventControls && engine.mode === "enterprise" ? "events"
     : engine?.recordControls && engine.mode === "enterprise" && (requested === "records" || requested === "shares") ? requested
     : expanded && (requested === "terms" || requested === "projects") ? requested
     : requested && TABS.includes(requested) ? requested : "team-memory";
@@ -84,7 +86,8 @@ export function WorkspaceDetailPage() {
           { key: "records", label: "记录", children: <RecordsPage key={base} base={base} /> },
           { key: "shares", label: "共享审批", children: <SharesPage base={base} /> },
         ] : []),
-        ...(controls ? [{ key: "settings", label: "库设置", children: <LibrarySettingsPage base={base} /> }] : []),
+        ...(engine?.eventControls && engine.mode === "enterprise" ? [{ key: "events", label: "事件", children: <EventsPage key={base} base={base} /> }] : []),
+        ...(controls ? [{ key: "settings", label: "库设置", children: <LibrarySettingsPage key={base} base={base} eventControls={engine?.eventControls} /> }] : []),
       ]} />
     </div>
     <IssueTokenModal workspace={name} client={issuing} onClose={() => setIssuing(undefined)} />

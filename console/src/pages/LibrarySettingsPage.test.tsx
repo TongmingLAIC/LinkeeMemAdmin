@@ -27,6 +27,16 @@ function show(page: React.ReactNode) {
 }
 
 describe("库设置与记忆管理", () => {
+  it("保存当前库的默认召回内容，不改变已有的名额设置", async () => {
+    mocks.api.mockResolvedValue({ settings: { "recall.layer_quota": 0.5, "recall.include": ["memory"] } });
+    mocks.send.mockResolvedValue({ settings: { "recall.layer_quota": 0.5, "recall.include": ["memory", "events"] }, ignored: [] });
+    show(<LibrarySettingsPage base={base} eventControls />);
+    expect(await screen.findByRole("checkbox", { name: "记忆" })).toBeChecked();
+    fireEvent.click(screen.getByRole("checkbox", { name: "事件" }));
+    fireEvent.click(screen.getByText("保存召回内容"));
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledWith("POST", base + "/settings", { settings: { "recall.include": ["memory", "events"] } }));
+  });
+
   it("只修改当前库的比例，允许设置为零", async () => {
     mocks.api.mockResolvedValue({ settings: { "recall.layer_quota": 0.5 } });
     mocks.send.mockResolvedValue({ settings: { "recall.layer_quota": 0 }, configured: ["recall.layer_quota"], ignored: [] });

@@ -8,6 +8,7 @@ import { DimensionViews } from "../components/DimensionViews";
 import { ByDayBars, countLabel, emptyFilters, FacetBar, KindStrip, MemoryList, memoryQuery, ShareBar, type MemoryFilters } from "../components/MemoryFacets";
 import { TermsPage } from "./EnterprisePages";
 import { ExperiencesTab } from "./WorkspaceDetailPage";
+import { EventsPage } from "./EventsPage";
 import { RecordsPage } from "./RecordsPages";
 import { LibrarySettingsPage } from "./LibrarySettingsPage";
 import { MemoryDrawer } from "./MemoryTab";
@@ -37,11 +38,14 @@ export function PersonalMemoryPage() {
       {engine.projectControls && <Collapse destroyOnHidden items={[{
         key: "terms", label: "术语", children: <TermsPage base="/api/personal" />,
       }]} />}
+      {engine.eventControls && <Collapse destroyOnHidden items={[{
+        key: "events", label: "事件", children: <EventsPage base="/api/personal" />,
+      }]} />}
       {engine.recordControls && <Collapse destroyOnHidden items={[{
         key: "records", label: "记录", children: <RecordsPage base="/api/personal" />,
       }]} />}
       {engine.libraryControls && <Collapse destroyOnHidden items={[{
-        key: "settings", label: "库设置", children: <LibrarySettingsPage base="/api/personal" />,
+        key: "settings", label: "库设置", children: <LibrarySettingsPage base="/api/personal" eventControls={engine.eventControls} />,
       }]} />}
       <LibraryBody profile={engine.profile ?? "shared"} />
     </>}

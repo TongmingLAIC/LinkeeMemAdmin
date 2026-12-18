@@ -40,6 +40,10 @@ describe("个人记忆库", () => {
     open();
     expect(await screen.findByText("库里的记忆")).toBeInTheDocument();
     expect(screen.queryByText("待评测经验")).not.toBeInTheDocument();
+    expect(screen.queryByText("事件")).not.toBeInTheDocument();
+    expect(screen.queryByText("共享审批")).not.toBeInTheDocument();
+    expect(screen.queryByText("记录")).not.toBeInTheDocument();
+    expect(mocks.api).not.toHaveBeenCalledWith("/api/personal/events");
     expect(screen.queryByText("库设置")).not.toBeInTheDocument();
     expect(mocks.api).not.toHaveBeenCalledWith(path);
   });

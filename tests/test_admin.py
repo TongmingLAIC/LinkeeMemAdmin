@@ -40,6 +40,10 @@ class EngineHandler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         path = parsed.path
+        if path in {"/admin/events", "/admin/event"}:
+            self.server.event_query = parse_qs(parsed.query)
+            self._json({"events": []})
+            return
         if path in {"/admin/records", "/admin/shares"}:
             self.server.record_query = parse_qs(parsed.query)
             self._json({"records" if path == "/admin/records" else "shares": []})
@@ -496,6 +500,29 @@ class ApiFlowTests(unittest.TestCase):
                     self.assertEqual((person["display_name"], len(person["memberships"])), ("甲", 2))
                     self.assertEqual(store.member(6)["display_name"], "乙")
             self.assertTrue(path.with_suffix(".before-cross-clients.sqlite").exists())
+
+    def test_events_and_recall_defaults_follow_engine_and_workspace(self):
+        self.signIn()
+        self.call("POST", "/api/workspaces", {"name": "alpha"})
+        base = "/api/workspaces/alpha"
+        self.engine.version = "0.4.0"
+        update = {"settings": {"recall.include": ["memory", "events", "evidence"]}, "workspace": "other"}
+        self.assertFalse(self.call("GET", "/api/overview")[1]["engine"]["eventControls"])
+        self.assertEqual(self.call("GET", base + "/events")[0], 409)
+        self.assertEqual(self.call("POST", base + "/settings", update)[0], 409)
+        self.engine.version = "0.5.0"
+        self.assertTrue(self.call("GET", "/api/overview")[1]["engine"]["eventControls"])
+        self.assertEqual(self.call("GET", base + "/events?between=1&between=2&workspace=x&cursor=e")[1]["events"], [])
+        self.assertEqual(self.engine.event_query, {"workspace": ["alpha"], "between": ["1", "2"], "cursor": ["e"]})
+        self.assertEqual(self.call("GET", base + "/event?id=e&key=k")[0], 400)
+        self.assertEqual(self.call("GET", base + "/event?key=JD123&cursor=r")[0], 200)
+        self.assertEqual(self.engine.event_query, {"workspace": ["alpha"], "key": ["JD123"], "cursor": ["r"]})
+        self.assertEqual(self.call("POST", base + "/settings", update)[0], 200)
+        self.assertEqual(self.engine.calls[-1], ("/admin/settings", {"workspace": "alpha", "settings": update["settings"]}))
+        self.assertEqual(self.call("POST", base + "/settings", {"settings": {"recall.include": ["unknown"]}})[0], 400)
+        self.engine.mode, self.engine.profile = "personal", "desk"
+        self.assertEqual(self.call("GET", "/api/personal/event?id=e")[0], 200)
+        self.assertEqual(self.engine.event_query, {"workspace": ["desk"], "id": ["e"]})
 
     def test_record_routes_bind_workspace_filters_and_share_decisions(self):
         self.signIn()

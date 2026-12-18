@@ -7,11 +7,12 @@ export type EngineMode = "personal" | "enterprise";
 
 export interface EngineStatus {
   url: string; hasToken: boolean; ok: boolean; message?: string; grants?: number; revoked?: number; reconciled?: boolean;
-  mode?: EngineMode; profile?: string; version?: string | null; personalExperiences?: boolean; libraryControls?: boolean; projectControls?: boolean; crossControls?: boolean; recordControls?: boolean;
+  mode?: EngineMode; profile?: string; version?: string | null; personalExperiences?: boolean; libraryControls?: boolean; projectControls?: boolean; crossControls?: boolean; recordControls?: boolean; eventControls?: boolean;
 }
 
+export type RecallInclude = "memory" | "records" | "events" | "evidence";
 export interface LibrarySettings {
-  workspace: string; settings: { "recall.layer_quota": number; "terms.protect"?: boolean; "recall.project_default"?: "current" | "all" }; ignored: string[]; configured?: string[];
+  workspace: string; settings: { "recall.layer_quota": number; "recall.include"?: RecallInclude[]; "terms.protect"?: boolean; "recall.project_default"?: "current" | "all" }; ignored: string[]; configured?: string[];
 }
 
 export interface WorkspaceSummary {
@@ -73,6 +74,13 @@ export interface Grant {
   projects?: string[]; kinds?: string[]; expires_at?: number; reason?: string;
 }
 export interface Project { title: string; owner: string; members: string[] }
+export interface LibraryEvent {
+  id: string; keys: { kind: string; value: string }[]; start: number; end: number;
+  person?: string; project?: string; memberCount?: number; more?: number;
+  card?: { title: string; summary: string } | null;
+  members?: { id: string; type: string; at: number; text: string }[];
+}
+export interface EventsList { events: LibraryEvent[]; cursor?: string | null }
 export interface LibraryRecord { id: string; person: string; sourceType: string; occurredAt: number; text: string; status: string }
 export interface RecordsList { records: LibraryRecord[]; cursor?: string | null }
 export interface ShareProposal { id: string; person: string; content: string; reason: string; status: string }
