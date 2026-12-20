@@ -43,6 +43,10 @@ describe("个人记忆库", () => {
     expect(screen.queryByText("事件")).not.toBeInTheDocument();
     expect(screen.queryByText("共享审批")).not.toBeInTheDocument();
     expect(screen.queryByText("记录")).not.toBeInTheDocument();
+    expect(screen.queryByText("整理建议")).not.toBeInTheDocument();
+    expect(screen.queryByText("冲突与历史")).not.toBeInTheDocument();
+    expect(screen.queryByText("治理设置")).not.toBeInTheDocument();
+    expect(mocks.api).not.toHaveBeenCalledWith(expect.stringMatching(/^\/api\/personal\/(tidy|conflict)/));
     expect(mocks.api).not.toHaveBeenCalledWith("/api/personal/events");
     expect(screen.queryByText("库设置")).not.toBeInTheDocument();
     expect(mocks.api).not.toHaveBeenCalledWith(path);

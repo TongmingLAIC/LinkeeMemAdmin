@@ -76,8 +76,12 @@ export interface Grant {
 export interface Project { title: string; owner: string; members: string[] }
 export interface GovernanceProposal {
   id: string; kind: string; layer: string; project: string; person: string; status: string;
+  canUndo?: boolean;
   reason: string; detector: string; created_at: number; targets: string[]; support?: number;
-  payload?: { suggestion?: { winner: string; reason: string } };
+  payload?: {
+    a?: string; b?: string; winner?: string; assignedTo?: string;
+    suggestion?: { winner?: string; reason?: string };
+  };
 }
 export interface ProposalList { items: GovernanceProposal[]; cursor?: string | null }
 export interface ConflictDetail extends GovernanceProposal {
