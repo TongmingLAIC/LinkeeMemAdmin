@@ -4,10 +4,11 @@ import { Alert, App, Button, Checkbox, Drawer, Empty, Form, Input, Modal, Popcon
 import { ArrowRight, KeyRound, Plus, RefreshCw } from "lucide-react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ApiError, send } from "../api/client";
-import { KINDS, kindLabel, type Grant, type ProjectList, DEVICE_TYPES, deviceTypeLabel, type ApproveResult, type Client, type DeviceLayer, type DeviceType, type Experience, type IssuedToken, type Member, type Overview, type Role, type WorkspaceDetail } from "../api/types";
+import { KINDS, kindLabel, type Grant, type ProjectList, DEVICE_TYPES, deviceTypeLabel, type ApproveResult, type Audience, type Client, type DeviceLayer, type DeviceType, type Experience, type IssuedToken, type Member, type MemberGroup, type Overview, type Perspective, type Role, type TeamProposal, type TeamProposalsView, type WorkspaceDetail } from "../api/types";
 import { errorText, formatTime, LoadError, Mono, Page, PageHeader, relativeTime, RoleTag, roleOptions, StatRow, TokenStateTag, tokenState, untilTime, useAdmin, useSession } from "../components/common";
 import { IssueTokenModal } from "../components/TokenModals";
 import { DimensionViews } from "../components/DimensionViews";
+import { KindTag } from "../components/MemoryFacets";
 import { ProjectsPage, TermsPage } from "./EnterprisePages";
 import { DeparturesPage } from "./DeparturesPage";
 import { GovernancePage } from "./GovernancePage";
@@ -17,8 +18,8 @@ import { RecordsPage, SharesPage } from "./RecordsPages";
 import { LibrarySettingsPage } from "./LibrarySettingsPage";
 import { MemberMemoryTab, TeamMemoryTab } from "./MemoryTab";
 
-type TabKey = "team-memory" | "member-memory" | "resources" | "members" | "clients" | "tokens" | "grants" | "experiences" | "settings" | "projects" | "terms" | "records" | "shares" | "events" | "tidy" | "conflicts" | "departures";
-const TABS: TabKey[] = ["team-memory", "member-memory", "resources", "members", "clients", "tokens", "grants", "experiences"];
+type TabKey = "team-memory" | "member-memory" | "resources" | "members" | "groups" | "clients" | "tokens" | "grants" | "proposals" | "experiences" | "settings" | "projects" | "terms" | "records" | "shares" | "events" | "tidy" | "conflicts" | "departures";
+const TABS: TabKey[] = ["team-memory", "member-memory", "resources", "members", "groups", "clients", "tokens", "grants", "proposals", "experiences"];
 
 export function WorkspaceDetailPage() {
   const name = useParams().name!;
@@ -78,9 +79,11 @@ export function WorkspaceDetailPage() {
           ? <MemberMemoryTab base={base} members={data.members} active={tab === "member-memory"} person={person} onPick={pickPerson} /> : needMembers },
         { key: "resources", label: "资料", children: <DimensionViews base={base} /> },
         { key: "members", label: `成员 ${data ? data.members.length : ""}`, children: <MembersTab governance={engine?.governanceControls} base={base} data={data} loading={detail.isLoading} /> },
+        { key: "groups", label: `小组 ${data ? data.groups.length : ""}`, children: <GroupsTab base={base} data={data} loading={detail.isLoading} /> },
         { key: "clients", label: `接入端 ${data ? data.clients.length : ""}`, children: <ClientsTab base={base} data={data} loading={detail.isLoading} onIssue={setIssuing} /> },
         { key: "tokens", label: `令牌 ${data ? data.tokens.length : ""}`, children: <TokensTab base={base} data={data} loading={detail.isLoading} onGoClients={() => setTab("clients")} /> },
         { key: "grants", label: `跨人阅读 ${data ? data.grants.length : ""}`, children: <GrantsTab scoped={expanded} base={base} data={data} loading={detail.isLoading} /> },
+        { key: "proposals", label: "提案与标记", children: <TeamProposalsTab base={base} active={tab === "proposals"} members={data?.members ?? []} groups={data?.groups ?? []} /> },
         { key: "experiences", label: "待评测经验", children: <ExperiencesTab base={base} active={tab === "experiences"} /> },
         ...(expanded ? [
           { key: "projects", label: "项目", children: <ProjectsPage base={base} members={data?.members ?? []} /> },
@@ -135,8 +138,12 @@ interface ClientValues {
 
 function MembersTab({ base, data, loading, governance }: TabProps & { governance?: boolean }) {
   const [adding, setAdding] = useState(false), [clientFor, setClientFor] = useState<Member>(), [editing, setEditing] = useState<Member>();
+  const [passwordFor, setPasswordFor] = useState<Member>();
   const [role, setRole] = useState<Role>("member");
   const [form] = Form.useForm<MemberValues>();
+  const [passwordForm] = Form.useForm<{ password: string; confirm: string }>();
+  const setPassword = useWrite((values: { password: string; confirm: string }) => send("PUT", `${base}/members/${passwordFor?.id}/password`, { password: values.password }),
+    "登录密码已设置。成员可以用团队标识、人员标识和新密码登录查看自己的记忆。", () => { setPasswordFor(undefined); passwordForm.resetFields(); });
   const add = useWrite((values: MemberValues) => send("POST", `${base}/members`, values), "成员已添加", () => { setAdding(false); form.resetFields(); });
   const changeRole = useWrite(() => send("PUT", `${base}/members/${editing?.id}`, { role }), "角色已更新。本团队及该人员的所有跨团队令牌已吊销，请按新角色重新签发。", () => setEditing(undefined));
   const remove = useWrite((member: Member) => send("DELETE", `${base}/members/${member.id}`), "成员已移出。相关授权已取消，本团队及全部跨团队令牌已吊销。请按剩余团队重签。");
@@ -152,8 +159,12 @@ function MembersTab({ base, data, loading, governance }: TabProps & { governance
         { title: "角色", dataIndex: "role", width: 150, render: (role: Role) => <RoleTag role={role} /> },
         { title: "接入端", key: "clients", render: (_, row) => { const list = clientsOf(row);
           return list.length ? <Space size={4} wrap>{list.map(item => <Tag key={item.id} bordered={false}><Mono>{item.name}</Mono></Tag>)}</Space> : <Typography.Text type="secondary">未登记</Typography.Text>; } },
+        { title: "登录", key: "login", width: 110, render: (_, row) => row.role === "ingestor"
+          ? <Typography.Text type="secondary">不登录</Typography.Text>
+          : row.has_password ? <Tag color="success" bordered={false}>已设密码</Tag> : <Typography.Text type="secondary">未设密码</Typography.Text> },
         { title: "加入", dataIndex: "created_at", width: 110, render: (value: number) => <span title={formatTime(value)}>{relativeTime(value)}</span> },
-        { title: "", key: "actions", width: 230, render: (_, row) => <Space size={0}>
+        { title: "", key: "actions", width: 300, render: (_, row) => <Space size={0}>
+          {row.role !== "ingestor" && <Button type="link" size="small" onClick={() => { setPasswordFor(row); passwordForm.resetFields(); }}>{row.has_password ? "改密码" : "设密码"}</Button>}
           <Button type="link" size="small" onClick={() => { setEditing(row); setRole(row.role); }}>改角色</Button>
           <Button type="link" size="small" onClick={() => setClientFor(row)}>登记接入端</Button>
           <Popconfirm title={governance ? "移出并归档该成员个人资料，同时吊销令牌、删除接入端和相关授权？" : "移出会吊销本团队及全部跨团队令牌，删除本团队接入端并取消相关授权。需要时请重新签发。"} okText="移出" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => remove.mutate(row)}>
@@ -179,6 +190,18 @@ function MembersTab({ base, data, loading, governance }: TabProps & { governance
       okText="保存" cancelText="取消" confirmLoading={changeRole.isPending} onOk={() => changeRole.mutate(undefined)} destroyOnHidden>
       <Select value={role} onChange={setRole} style={{ width: "100%" }} options={roleOptions.map(item => ({ value: item.value, label: item.label }))} />
       <Typography.Paragraph type="secondary" style={{ margin: "12px 0 0" }}>修改角色会吊销该成员在本团队的有效令牌及全部跨团队令牌。请按新角色重新签发。</Typography.Paragraph>
+    </Modal>
+    <Modal title={passwordFor ? `给 ${passwordFor.display_name || passwordFor.person} 设置登录密码` : "设置登录密码"} open={!!passwordFor}
+      onCancel={() => setPasswordFor(undefined)} okText="保存" cancelText="取消" confirmLoading={setPassword.isPending} onOk={() => passwordForm.submit()} destroyOnHidden>
+      <Form form={passwordForm} layout="vertical" requiredMark={false} onFinish={values => setPassword.mutate(values)}>
+        <Form.Item name="password" label="登录密码" extra="至少 8 位。成员在登录页选「成员登录」，填团队标识、人员标识和这个密码。"
+          rules={[{ required: true, message: "请输入登录密码" }, { min: 8, message: "密码至少 8 位" }]}>
+          <Input.Password autoComplete="new-password" autoFocus /></Form.Item>
+        <Form.Item name="confirm" label="确认密码" dependencies={["password"]}
+          rules={[{ required: true, message: "请再输入一次密码" },
+            ({ getFieldValue }) => ({ validator: (_, value) => !value || value === getFieldValue("password") ? Promise.resolve() : Promise.reject(new Error("两次输入的密码不一致")) })]}>
+          <Input.Password autoComplete="new-password" /></Form.Item>
+      </Form>
     </Modal>
   </>;
 }
@@ -341,6 +364,221 @@ export function GrantsTab({ base, data, loading, scoped }: TabProps & { scoped?:
         { title: "", key: "actions", width: 70, render: (_, row) => <Popconfirm title="取消这条授权？" okText="取消授权" cancelText="保留"
           onConfirm={() => remove.mutate({ reader: row.reader, subject: row.subject })}><Button type="link" danger size="small">取消</Button></Popconfirm> },
       ]} />
+  </>;
+}
+
+/* ---- 小组 ---- */
+
+/** 小组把成员分组：团队记忆可以只面向某个小组（audience.groups），成员令牌里的 groups 声明来自这里。 */
+function GroupsTab({ base, data, loading }: TabProps) {
+  const [editing, setEditing] = useState<MemberGroup | "new">();
+  const [name, setName] = useState("");
+  const [members, setMembers] = useState<string[]>([]);
+  const save = useWrite((values: { name: string; members: string[] }) => editing === "new"
+    ? send("POST", `${base}/groups`, values) : send("PUT", `${base}/groups/${encodeURIComponent(values.name)}`, { members: values.members }),
+    "小组已保存。成员重新签发的令牌会带上所在小组。", () => setEditing(undefined));
+  const remove = useWrite((group: MemberGroup) => send("DELETE", `${base}/groups/${encodeURIComponent(group.name)}`), "小组已删除");
+  const names = new Map((data?.members ?? []).map(member => [member.person, member.display_name || member.person]));
+  const open = (group: MemberGroup | "new") => {
+    setEditing(group); setName(group === "new" ? "" : group.name); setMembers(group === "new" ? [] : group.members);
+  };
+  return <>
+    <div className="panel-toolbar"><Typography.Text type="secondary">小组用来圈定受众：团队记忆审核时可以只给某些小组看。成员移出团队时会自动离开所有小组。</Typography.Text><span className="spacer" />
+      <Button type="primary" icon={<Plus size={14} />} onClick={() => open("new")}>新建小组</Button></div>
+    <Table<MemberGroup> rowKey="name" loading={loading} dataSource={data?.groups ?? []} pagination={false}
+      locale={{ emptyText: <Empty description="还没有小组" /> }}
+      columns={[
+        { title: "小组", dataIndex: "name", width: 200, render: (value: string) => <strong>{value}</strong> },
+        { title: "成员", key: "members", render: (_, row) => row.members.length
+          ? <Space size={4} wrap>{row.members.map(person => <Tag key={person} bordered={false}>{names.get(person) ?? person}<span className="mono" style={{ marginLeft: 4 }}>{person}</span></Tag>)}</Space>
+          : <Typography.Text type="secondary">没有成员</Typography.Text> },
+        { title: "", key: "actions", width: 130, render: (_, row) => <Space size={0}>
+          <Button type="link" size="small" onClick={() => open(row)}>编辑</Button>
+          <Popconfirm title="删除这个小组？已经按这个小组限定受众的团队记忆会改为无人可见，需要重新审核设置受众" okText="删除" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => remove.mutate(row)}>
+            <Button type="link" danger size="small">删除</Button></Popconfirm>
+        </Space> },
+      ]} />
+    <Modal title={editing === "new" ? "新建小组" : `编辑小组 ${editing ?? ""}`} open={!!editing} onCancel={() => setEditing(undefined)} okText="保存" cancelText="取消"
+      confirmLoading={save.isPending} okButtonProps={{ disabled: !name.trim() }} onOk={() => save.mutate({ name: name.trim(), members })} destroyOnHidden>
+      <Form layout="vertical" requiredMark={false}>
+        <Form.Item label="小组名" extra="写进令牌的 groups 声明，也是团队记忆 audience.groups 里用的名字">
+          <Input value={name} onChange={event => setName(event.target.value)} placeholder="cs" disabled={editing !== "new"} maxLength={80} autoFocus /></Form.Item>
+        <Form.Item label="成员">
+          <Select mode="multiple" value={members} onChange={setMembers} placeholder="选择小组成员" optionFilterProp="label"
+            options={(data?.members ?? []).map(member => ({ value: member.person, label: `${member.display_name || member.person}（${member.person}）` }))} />
+        </Form.Item>
+      </Form>
+    </Modal>
+  </>;
+}
+
+/* ---- 团队提案与标记 ---- */
+
+const PROPOSAL_STATES = [
+  { value: "pending", label: "待审提案" }, { value: "flagged", label: "成员标记" },
+  { value: "approved", label: "已通过" }, { value: "rejected", label: "已驳回" }, { value: "all", label: "全部" },
+];
+const REVIEW_TAGS: Record<string, { label: string; color: string }> = {
+  pending: { label: "待审核", color: "warning" }, approved: { label: "已通过", color: "success" }, rejected: { label: "已驳回", color: "error" },
+};
+
+/** 团队记忆候选（admin 的 memory_rollup 汇总出来）和成员对团队记忆的质疑标记，由平台管理员通过、驳回或裁决。 */
+type AudienceMode = "team" | "persons" | "groups";
+
+function audienceText(audience?: Audience | null) {
+  if (!audience || (!audience.persons.length && !audience.groups.length)) return "";
+  const parts = [];
+  if (audience.persons.length) parts.push(`成员 ${audience.persons.join("、")}`);
+  if (audience.groups.length) parts.push(`小组 ${audience.groups.join("、")}`);
+  return parts.join("；");
+}
+
+function TeamProposalsTab({ base, active, members, groups }: { base: string; active: boolean; members: Member[]; groups: MemberGroup[] }) {
+  const [state, setState] = useState("pending");
+  const [approving, setApproving] = useState<TeamProposal>();
+  const [rejecting, setRejecting] = useState<TeamProposal>();
+  const [supersedes, setSupersedes] = useState("");
+  const [validFrom, setValidFrom] = useState("");
+  const [validTo, setValidTo] = useState("");
+  const [reason, setReason] = useState("");
+  const [audienceMode, setAudienceMode] = useState<AudienceMode>("team");
+  const [audiencePersons, setAudiencePersons] = useState<string[]>([]);
+  const [audienceGroups, setAudienceGroups] = useState<string[]>([]);
+  const [merging, setMerging] = useState<{ proposal: TeamProposal; perspective: Perspective }>();
+  const [mergeContent, setMergeContent] = useState("");
+  const list = useAdmin<TeamProposalsView>("team-proposals", `${base}/team-proposals?state=${state}`, { enabled: active, retry: false });
+  const items = list.data?.items ?? [];
+  const approve = useWrite((proposal: TeamProposal) => send<{ superseded?: string; audience?: Audience }>("POST", `${base}/team-proposals/${encodeURIComponent(proposal.id)}/approve`,
+    { supersedes: supersedes.trim(), validFrom: validFrom.trim(), validTo: validTo.trim(),
+      audience: audienceMode === "team" ? undefined : { persons: audienceMode === "persons" ? audiencePersons : [], groups: audienceMode === "groups" ? audienceGroups : [] } }),
+    result => {
+      const scope = audienceText(result?.audience);
+      const base = result?.superseded ? `已通过，并替换了旧记忆 ${result.superseded}` : "已通过，这条候选进入团队层";
+      return `${base}${scope ? `，只面向${scope}` : "，全员可召回"}`;
+    }, () => setApproving(undefined));
+  const reject = useWrite((proposal: TeamProposal) => send("POST", `${base}/team-proposals/${encodeURIComponent(proposal.id)}/reject`, { reason: reason.trim() }),
+    "已驳回，这条候选不再进入召回", () => setRejecting(undefined));
+  const resolve = useWrite((input: { id: string; action: "keep" | "archive" }) =>
+    send<{ resolution: string }>("POST", `${base}/team-proposals/${encodeURIComponent(input.id)}/resolve-flag`, { action: input.action }),
+    result => result?.resolution === "archive" ? "已归档这条团队记忆" : "已保留这条团队记忆，清掉了标记");
+  const view = useWrite((input: { id: string; perspectiveId: string; action: "merge" | "dismiss"; content?: string }) =>
+    send<{ status: string; contentUpdated?: boolean }>("POST", `${base}/team-proposals/${encodeURIComponent(input.id)}/resolve-perspective`, input),
+    result => result?.status === "merged"
+      ? (result.contentUpdated ? "已合并进正文，这条记忆按新的理解展示" : "已标记为合并，正文未改")
+      : "已忽略这个视角，正文不变", () => setMerging(undefined));
+  const openApprove = (proposal: TeamProposal) => {
+    setApproving(proposal); setSupersedes(proposal.suggestedSupersedes || proposal.conflicts[0] || ""); setValidFrom(""); setValidTo("");
+    // 只有一个人的依据时，默认不放进全团队：先限定给依据里的人，管理员可以改成全团队或小组。
+    const source = proposal.people.filter(person => members.some(member => member.person === person));
+    if (proposal.singleSource && source.length) { setAudienceMode("persons"); setAudiencePersons(source); } else { setAudienceMode("team"); setAudiencePersons([]); }
+    setAudienceGroups([]);
+  };
+  const openReject = (proposal: TeamProposal) => { setRejecting(proposal); setReason(""); };
+  const openMerge = (proposal: TeamProposal, perspective: Perspective) => {
+    setMerging({ proposal, perspective }); setMergeContent(`${proposal.content}\n（${perspective.person} 的视角：${perspective.content}）`);
+  };
+  const choices = approving ? [...new Set([approving.suggestedSupersedes, ...approving.conflicts].filter(Boolean))] : [];
+
+  return <>
+    <div className="panel-toolbar">
+      <Select size="small" value={state} onChange={setState} style={{ width: 120 }} options={PROPOSAL_STATES} />
+      <Typography.Text type="secondary">成员汇总出的团队记忆候选要在这里通过后才全员可见；成员标记的团队记忆要在这里裁决保留或归档。</Typography.Text>
+      <span className="spacer" />
+      <Button icon={<RefreshCw size={14} />} loading={list.isFetching} onClick={() => void list.refetch()}>刷新</Button>
+    </div>
+    {list.error && <div style={{ padding: "12px 16px 0" }}><Alert type="error" showIcon message={errorText(list.error, "读取失败")} /></div>}
+    <Table<TeamProposal> rowKey="id" loading={list.isLoading} dataSource={items} pagination={{ pageSize: 20, hideOnSinglePage: true }}
+      locale={{ emptyText: <Empty description={state === "pending" ? "没有待审的团队提案" : state === "flagged" ? "没有成员标记的团队记忆" : "没有符合条件的条目"} /> }}
+      columns={[
+        { title: "记忆", key: "content", render: (_, row) => <div className="cell-title">
+          <Space size={6}><KindTag kind={row.kind} />
+            {row.reviewStatus && REVIEW_TAGS[row.reviewStatus] ? <Tag color={REVIEW_TAGS[row.reviewStatus].color} bordered={false}>{REVIEW_TAGS[row.reviewStatus].label}</Tag> : null}
+            {row.flags.length ? <Tag color="error" bordered={false}>被标记 {row.flags.length} 次</Tag> : null}
+            {row.reviewStatus === "pending" && row.singleSource ? <Tooltip title="依据里只有一个人：直接放进全团队容易变成个人结论，建议限定受众或等更多人确认"><Tag color="orange" bordered={false}>单一来源</Tag></Tooltip> : null}
+            {audienceText(row.audience) ? <Tag color="blue" bordered={false}>仅限 {audienceText(row.audience)}</Tag> : null}
+            {(row.confirmCount ?? 0) > 0 ? <Tooltip title={(row.confirmations ?? []).map(item => item.person).join("、")}><Tag color="green" bordered={false}>{row.confirmCount} 人确认</Tag></Tooltip> : null}
+            <Mono>{row.id}</Mono></Space>
+          <span title={row.content} style={{ display: "block", marginTop: 4 }}>{row.content.length > 240 ? `${row.content.slice(0, 240)}…` : row.content}</span>
+          {row.conflicts.length ? <span style={{ color: "var(--warning, #D48806)" }}>与已有团队记忆冲突：{row.conflicts.join("、")}</span> : null}
+          {(row.perspectives ?? []).filter(item => (item.status || "open") === "open").map(item => <div key={item.id} style={{ marginTop: 6, padding: "6px 10px", borderRadius: 6, background: "#F8FAFC", border: "1px solid #E2E8F0" }}>
+            <strong>{item.person}</strong> 的视角：{item.content}
+            <Space size={0} style={{ marginLeft: 8 }}>
+              <Button type="link" size="small" style={{ padding: "0 4px", height: "auto" }} onClick={() => openMerge(row, item)}>合并进正文</Button>
+              <Popconfirm title="忽略这个视角？正文不变，召回里不再显示" okText="忽略" cancelText="取消"
+                onConfirm={() => view.mutate({ id: row.id, perspectiveId: item.id, action: "dismiss" })}>
+                <Button type="link" size="small" danger style={{ padding: "0 4px", height: "auto" }}>忽略</Button></Popconfirm>
+            </Space>
+          </div>)}
+          {row.rejectedReason ? <span>驳回原因：{row.rejectedReason}</span> : null}
+        </div> },
+        { title: "来自", key: "who", width: 150, render: (_, row) => <div className="cell-title"><span className="mono">{row.submittedBy || row.person || "—"}</span>
+          {row.people.length ? <span title={row.people.join("、")}>{row.people.slice(0, 3).join("、")}{row.people.length > 3 ? ` 等 ${row.people.length} 人` : ""}</span> : null}</div> },
+        { title: "时间", dataIndex: "createdAt", width: 110, render: (value: number) => <span title={formatTime(value)}>{relativeTime(value)}</span> },
+        { title: "", key: "actions", width: 200, render: (_, row) => row.flags.length ? <Space size={0}>
+          <Popconfirm title="保留这条记忆并清掉成员标记？" okText="保留" cancelText="取消" onConfirm={() => resolve.mutate({ id: row.id, action: "keep" })}>
+            <Button type="link" size="small">保留</Button></Popconfirm>
+          <Popconfirm title="归档后召回不再返回这条记忆，之后可以在团队记忆里恢复" okText="归档" okButtonProps={{ danger: true }} cancelText="取消"
+            onConfirm={() => resolve.mutate({ id: row.id, action: "archive" })}>
+            <Button type="link" danger size="small">归档</Button></Popconfirm>
+        </Space> : row.reviewStatus === "pending" ? <Space size={0}>
+          <Button type="link" size="small" onClick={() => openApprove(row)}>通过</Button>
+          <Button type="link" size="small" danger onClick={() => openReject(row)}>驳回</Button>
+        </Space> : null },
+      ]} />
+
+    <Modal title="通过团队提案" open={!!approving} onCancel={() => setApproving(undefined)} okText="通过" cancelText="取消"
+      confirmLoading={approve.isPending} onOk={() => approving && approve.mutate(approving)} destroyOnHidden>
+      {approving && <>
+        <Typography.Paragraph style={{ whiteSpace: "pre-wrap" }}>{approving.content}</Typography.Paragraph>
+        {approving.conflicts.length > 0 && <Alert type="warning" showIcon style={{ marginBottom: 12 }}
+          message={`这条候选与已有团队记忆冲突（${approving.conflicts.join("、")}），必须选一条旧记忆替换后才能通过。`} />}
+        {approving.singleSource && <Alert type="warning" showIcon style={{ marginBottom: 12 }}
+          message="这条候选的依据只有一个人。面向全团队前，先确认它是不是个人结论；只适用于某些人或小组的话，在下面限定受众。" />}
+        <Form layout="vertical" requiredMark={false}>
+          <Form.Item label="谁可以看到" extra="面向全团队时所有人可召回；限定后只有名单里的成员（令牌里的小组来自「小组」页）能看到">
+            <Space direction="vertical" style={{ width: "100%" }} size={8}>
+              <Select value={audienceMode} onChange={value => setAudienceMode(value)} style={{ width: 220 }} options={[
+                { value: "team", label: "全团队" }, { value: "persons", label: "指定成员" }, { value: "groups", label: "指定小组" },
+              ]} />
+              {audienceMode === "persons" && <Select mode="multiple" value={audiencePersons} onChange={setAudiencePersons} placeholder="选择能看到的成员" optionFilterProp="label"
+                options={members.map(member => ({ value: member.person, label: `${member.display_name || member.person}（${member.person}）` }))} />}
+              {audienceMode === "groups" && (groups.length
+                ? <Select mode="multiple" value={audienceGroups} onChange={setAudienceGroups} placeholder="选择能看到的小组"
+                    options={groups.map(group => ({ value: group.name, label: `${group.name}（${group.members.length} 人）` }))} />
+                : <Typography.Text type="secondary">还没有小组，先到「小组」页创建。</Typography.Text>)}
+            </Space>
+          </Form.Item>
+          <Form.Item label="替换哪条旧团队记忆" extra="选中的旧记忆会归档；不冲突时可以不选">
+            <Select allowClear value={supersedes || undefined} onChange={value => setSupersedes(value ?? "")} placeholder="不替换"
+              options={choices.map(id => ({ value: id, label: id }))} />
+          </Form.Item>
+          <Space wrap>
+            <Form.Item label="生效起（可选）"><Input value={validFrom} onChange={event => setValidFrom(event.target.value)} placeholder="ISO 时间，留空为现在" style={{ width: 220 }} /></Form.Item>
+            <Form.Item label="生效止（可选）"><Input value={validTo} onChange={event => setValidTo(event.target.value)} placeholder="留空为长期有效" style={{ width: 220 }} /></Form.Item>
+          </Space>
+        </Form>
+      </>}
+    </Modal>
+    <Modal title="驳回团队提案" open={!!rejecting} onCancel={() => setRejecting(undefined)} okText="驳回" okButtonProps={{ danger: true }} cancelText="取消"
+      confirmLoading={reject.isPending} onOk={() => rejecting && reject.mutate(rejecting)} destroyOnHidden>
+      {rejecting && <>
+        <Typography.Paragraph style={{ whiteSpace: "pre-wrap" }}>{rejecting.content}</Typography.Paragraph>
+        <Input.TextArea value={reason} onChange={event => setReason(event.target.value)} rows={3} placeholder="驳回原因（可选）" maxLength={500} />
+      </>}
+    </Modal>
+    <Modal title="合并视角进正文" open={!!merging} onCancel={() => setMerging(undefined)} okText="合并" cancelText="取消"
+      confirmLoading={view.isPending} okButtonProps={{ disabled: !mergeContent.trim() }}
+      onOk={() => merging && view.mutate({ id: merging.proposal.id, perspectiveId: merging.perspective.id, action: "merge", content: mergeContent.trim() })}
+      destroyOnHidden>
+      {merging && <>
+        <Typography.Paragraph type="secondary">{merging.perspective.person} 对这条团队记忆的理解：{merging.perspective.content}</Typography.Paragraph>
+        <Form layout="vertical" requiredMark={false}>
+          <Form.Item label="合并后的正文" extra="改好后的文字会成为这条团队记忆的新正文；这个视角之后不再单独显示">
+            <Input.TextArea value={mergeContent} onChange={event => setMergeContent(event.target.value)} rows={4} maxLength={4000} />
+          </Form.Item>
+        </Form>
+      </>}
+    </Modal>
   </>;
 }
 

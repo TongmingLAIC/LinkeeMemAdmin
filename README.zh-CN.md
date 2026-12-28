@@ -5,18 +5,22 @@
 <p align="center">LinkeeMem 的管理平台 · 团队、成员、访问令牌与记忆治理的控制台</p>
 
 <p align="center">
+  配合记忆引擎项目 <a href="https://github.com/TongmingLAIC/LinkeeMem">LinkeeMem（众忆）</a> 使用 · 记忆正文和 MCP 工具都在记忆引擎里
+</p>
+
+<p align="center">
   <a href="README.md">English</a> · <strong>简体中文</strong>
 </p>
 
 <p align="center">
-  <a href="#overview">是什么</a> · <a href="#architecture">架构</a> · <a href="#features">能做什么</a> · <a href="#quick-start">快速开始</a> · <a href="#connect">连接记忆服务</a> · <a href="#workflow">使用流程</a> · <a href="#configuration">运行配置</a> · <a href="#data">数据与安全</a> · <a href="#development">开发与测试</a> · <a href="#faq">常见问题</a> · <a href="#contributing">参与项目</a> · <a href="#contributors">贡献者</a> · <a href="#licensing">许可与商业授权</a> · <a href="#acknowledgements">致谢</a> · <a href="#about">关于我们</a>
+  <a href="#overview">是什么</a> · <a href="#architecture">架构</a> · <a href="#features">能做什么</a> · <a href="#quick-start">快速开始</a> · <a href="docs/快速上手.md">快速上手</a> · <a href="#connect">连接记忆服务</a> · <a href="#workflow">使用流程</a> · <a href="#configuration">运行配置</a> · <a href="#data">数据与安全</a> · <a href="#development">开发与测试</a> · <a href="#faq">常见问题</a> · <a href="#contributing">参与项目</a> · <a href="#contributors">贡献者</a> · <a href="#licensing">许可与商业授权</a> · <a href="#acknowledgements">致谢</a> · <a href="#about">关于我们</a>
 </p>
 
 <a id="overview"></a>
 
 ## LinkeeMemAdmin 是什么
 
-**LinkeeMemAdmin 是 [LinkeeMem](https://github.com/TongmingLAIC/LinkeeMem) 的管理平台。LinkeeMem 是灵玑（Linkee OS）的记忆能力组件；管理平台负责登记团队、成员和接入端，签发访问令牌，并在记忆服务上登记令牌吊销、跨人授权和经验审批。** 它单独运行，不提供 MCP 工具。记忆正文仍在 LinkeeMem 里，平台通过它的 `/admin` 接口管理。
+**LinkeeMemAdmin 是 [LinkeeMem](https://github.com/TongmingLAIC/LinkeeMem) 的管理平台，要和记忆引擎项目 LinkeeMem 一起使用。LinkeeMem 是灵玑（Linkee OS）的记忆能力组件；管理平台负责登记团队、成员和接入端，签发访问令牌，并在记忆服务上登记令牌吊销、跨人授权和经验审批。** 它单独运行，不提供 MCP 工具，离开 LinkeeMem 就没有记忆可管。记忆正文仍在 LinkeeMem 里，平台通过它的 `/admin` 接口管理。
 
 - **不配团队公钥时，用不着这个平台。** 那时 LinkeeMem 就是一套正常的 MCP：本地 stdio 或云端 HTTP 用一把共享令牌，它自己带一个内置页面可以看库里的内容。
 - **团队管理是企业增强。** 需要按人、按团队隔离时，把平台的公钥配到 LinkeeMem。配上之后，LinkeeMem 的 HTTP 入口只接受平台签发的令牌；本地 stdio 不经过这道校验。
@@ -74,8 +78,14 @@
 | 跨人阅读 | 成员默认可看团队记忆和自己的个人记忆。需要时授权某个成员查看另一个人的个人记忆。 |
 | 团队记忆 | 团队共享的那一层：以团队身份写入一条，再按最多 6 位成员分别召回，并排对比每个人能召回什么；按类型、写入时间和正文筛选列表，查看全文、修改正文、归档和恢复。 |
 | 成员记忆 | 每个成员自己的个人层。团队页里左侧按成员切换；「成员记忆」页跨团队列出每位成员和个人记忆的条数，点一行直达那个团队的这个成员。 |
+| 成员登录看自己的记忆 | 管理员在团队的「成员」标签给成员设登录密码（至少 8 位，加盐哈希保存；`ingestor` 只采集角色不能登录，不设密码）。成员在登录页选「成员登录」，填团队标识、人员标识和密码进入「我的记忆」：只统计自己可见的记忆（团队共享、自己的个人层、被授权可读的同事的个人层），有类型分布、来源分层、近 30 天新增、近 90 天活跃度、按人分布、召回最多、即将过期、最近写入，以及可筛选的记忆列表和全文详情。成员会话 12 小时有效，只能访问 `/api/member/*`；平台用自己签的 60 秒短时令牌去问 LinkeeMem 的 `/member/*`，身份来自会话而不是请求。改密码或改角色会清掉这个成员已有的登录会话。 |
 | 资料 | 每个库除了记忆正文以外的东西：知识库的文档和分块、数据表的结构和行数、图谱的实体和关系（整张图画在一个面板里，按实体类型着色，点一个实体看它的直接关系，也能搜实体；面板可以收起）、常用语与沉淀时机、技能。 |
 | 待评测经验 | 查看 LinkeeMem 生成的经验全文，修改后再通过，或驳回。通过时默认同时发布到当前库的技能库，可以取消勾选。未评分的经验在“评分”列显示“—”。 |
+| 小组 | 把成员分成小组（如 cs、ops）。成员所在小组写进平台签发的令牌 `groups` 声明，团队记忆的受众按小组名指定；成员移出团队时自动离开所有小组。 |
+| 提案与标记 | 团队管理员用 `memory_rollup` 汇总出的团队记忆候选等待通过或驳回；与已有团队记忆冲突时必须选一条旧记忆替换（旧记忆归档）。通过时可以限定受众：全团队、指定成员或指定小组。依据只有一个人的候选会标「单一来源」并默认限定给来源里的人，避免个人结论直接变成全团队记忆。成员用 `memory_flag` 标记的团队记忆可以裁决保留（清掉标记）或归档；成员用 `memory_perspective` 写下的不同视角可以「合并进正文」（可先改写正文）或「忽略」，召回结果里带 `confirmCount` 的多人确认会展示出来。按待审、被标记、已通过、已驳回、全部筛选。 |
+| 来源资料 | 交给后台沉淀的资料列表：是什么、处理到哪一步、抽出了几条记忆；可以撤回（默认归档它抽出的记忆，也可以勾选彻底删除）。 |
+| 请求追踪 | 记忆服务的工具调用追踪：按工具、调用人、状态、最慢耗时筛选，点开看各阶段耗时。记忆服务没开启追踪时会提示。 |
+| 未登记的库 | 团队列表页会提示记忆服务上已有、平台还没登记成团队的库，避免有人直接用 MCP 建库后脱离管理。 |
 | 记忆库 | LinkeeMem 没有配置团队公钥时，平台连的是它唯一的那个库：按类型、成员、近 30 天看分布，按类型、层、成员、状态、时间筛选，查看、修改、归档、恢复和彻底删除，也带「资料」。 |
 | 侧栏随模式变化 | 个人模式只有「记忆库」和系统两项；团队模式有团队、成员记忆和访问令牌，没有单独的记忆库页。 |
 | 策略对齐 | 保存连接或检测连接时，如果 LinkeeMem 上的授权和吊销记录与平台不一致，按平台记录整份写回。 |
@@ -84,6 +94,8 @@
 <a id="quick-start"></a>
 
 ## 快速开始
+
+> 第一次接触、想把两个项目一起跑起来给团队用？看 [docs/快速上手.md](docs/快速上手.md)：从启动 LinkeeMem、配置连接、建团队、给成员分配账号和令牌，到日常管理在哪里操作，一步步写全了。下面是简版。
 
 需要 Python 3.11 或更高版本（仓库里的 `.python-version` 指定 3.12），推荐用 [uv](https://docs.astral.sh/uv/) 管理。构建控制台需要 Node.js 和 npm，Vite 7 要求 Node.js 20.19 或 22.12 及以上版本。
 
@@ -242,7 +254,7 @@ admin.example.com {
 
 | 路径 | 内容 |
 | --- | --- |
-| `data/admin.sqlite` | 平台账号、会话、连接设置、团队、成员、接入端、签发记录、跨人授权和操作记录 |
+| `data/admin.sqlite` | 平台账号、会话、成员登录会话、连接设置、团队、成员（含登录密码哈希）、接入端、签发记录、跨人授权和操作记录 |
 | `data/keys/private.pem` | 签发令牌的私钥，只留在本机 |
 | `data/keys/public.pem` | 交给 LinkeeMem 的公钥 |
 

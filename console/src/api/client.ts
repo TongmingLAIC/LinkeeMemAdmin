@@ -8,8 +8,11 @@ const TOKEN_KEY = "linkee.admin.token";
 const USER_KEY = "linkee.admin.user";
 const NOTICE_KEY = "linkee.admin.notice";
 
-export interface Operator { username: string }
-export interface Session { token: string; user: Operator }
+export interface Operator { username: string; kind?: "operator" }
+/** 成员登录后的身份：只能看自己的记忆视图，不能进管理接口。 */
+export interface MemberUser { kind: "member"; username: string; workspace: string; displayName: string; role: string }
+export type User = Operator | MemberUser;
+export interface Session { token: string; user: User }
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -22,7 +25,7 @@ function read(key: string): string | null {
 export function currentSession(): Session | null {
   const token = read(TOKEN_KEY), user = read(USER_KEY);
   if (!token || !user) return null;
-  try { return { token, user: JSON.parse(user) as Operator }; } catch { return null; }
+  try { return { token, user: JSON.parse(user) as User }; } catch { return null; }
 }
 
 const listeners = new Set<() => void>();
@@ -54,7 +57,8 @@ export async function signOut() {
   store(null);
   if (session) {
     // 服务端会话也删掉；失败不影响本地退出。
-    await fetch("/api/logout", { method: "POST", headers: { Authorization: `Bearer ${session.token}` } }).catch(() => undefined);
+    const path = session.user.kind === "member" ? "/api/member/logout" : "/api/logout";
+    await fetch(path, { method: "POST", headers: { Authorization: `Bearer ${session.token}` } }).catch(() => undefined);
   }
 }
 
@@ -80,7 +84,14 @@ export async function needsSetup(): Promise<boolean> {
 export async function signIn(username: string, password: string, setup = false): Promise<Operator> {
   const { token, user } = await post<Session>(setup ? "/api/setup" : "/api/login", { username, password });
   store({ token, user });
-  return user;
+  return user as Operator;
+}
+
+/** 成员登录：团队标识 + 人员标识 + 管理员设置的登录密码。 */
+export async function signInMember(workspace: string, person: string, password: string): Promise<MemberUser> {
+  const { token, user } = await post<Session>("/api/member/login", { workspace, person, password });
+  store({ token, user });
+  return user as MemberUser;
 }
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {

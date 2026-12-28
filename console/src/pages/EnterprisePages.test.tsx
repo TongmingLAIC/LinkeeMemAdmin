@@ -55,7 +55,7 @@ describe("项目、术语和授权", () => {
   it("显示授权的项目、类型、原因和过期状态", async () => {
     mocks.api.mockResolvedValue({ projects: {} });
     show(<GrantsTab base={base} loading={false} scoped data={{
-      title: "研发", name: "alpha", created_at: 1, members: [], clients: [], tokens: [],
+      title: "研发", name: "alpha", created_at: 1, members: [], groups: [], clients: [], tokens: [],
       grants: [{ reader: "a", subject: "b", created_at: 2, projects: ["A"], kinds: ["fact"], expires_at: 3, reason: "交接" }],
     }} />);
     expect(screen.getByText("A · 事实")).toBeInTheDocument();

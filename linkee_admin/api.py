@@ -24,7 +24,7 @@ MAX_BODY = 512 * 1024
 TEAM_ACTOR = "@team"
 WORKSPACE_ROUTE = re.compile(r"^/api/workspaces/([^/]+)(?:/(.*))?$")
 # 记忆服务 /admin 下的只读汇总接口，页面按维度取数。
-VIEWS = ("overview", "devices", "shortcuts", "kb", "db", "graph", "skills", "evolution", "dream")
+VIEWS = ("overview", "devices", "shortcuts", "kb", "db", "graph", "skills", "evolution", "dream", "requests")
 DREAM_KEYS = ("enabled", "idleSeconds", "accumulateRounds", "accumulateMaxChars", "intervalSeconds")
 TOO_OLD = "记忆服务的版本较旧，没有这个接口。更新 LinkeeMem 后重试"
 
@@ -69,10 +69,20 @@ def _route(handler: "Handler", method: str, path: str, query: dict[str, list[str
         return 200, _login(handler, body)
     if path == "/api/login" and method == "POST":
         return 200, _login(handler, body)
+    if path == "/api/member/login" and method == "POST":
+        return 200, _member_login(handler, body)
+    if path == "/api/member/logout" and method == "POST":
+        store.member_logout(_bearer(handler))
+        return 200, {"ok": True}
 
     token = _bearer(handler)
+    if path.startswith("/api/member/"):
+        return _member_route(handler, method, path, query)
+
     session = store.session(token)
     if session is None:
+        if store.member_session(token) is not None:
+            raise ApiError(403, "成员账号只能查看自己的记忆")
         raise ApiError(401, "登录已失效，请重新登录")
     operator = session["username"]
 
@@ -109,6 +119,8 @@ def _route(handler: "Handler", method: str, path: str, query: dict[str, list[str
         if parts:
             with app.access_lock:
                 return _person_route(app, operator, method, parts[0], parts[1:], body)
+    if path == "/api/libraries" and method == "GET":
+        return 200, _libraries(handler)
     if path == "/api/audit" and method == "GET":
         limit = _int((query.get("limit") or ["100"])[0], "条数", 1, 500)
         return 200, {"items": store.recent_audit(limit)}
@@ -157,6 +169,7 @@ def _workspace_route(
             "clients": store.clients(name),
             "tokens": [_token_row(row) for row in store.issued(name)],
             "grants": store.grants(name),
+            "groups": store.groups(name),
         }
     if parts == ["members"] and method == "POST":
         role = _text(body, "role", required=False) or "member"
@@ -174,7 +187,8 @@ def _workspace_route(
         if member["role"] != role:
             revoked = _revoke_live(app, store, store.live_issued(name, person=member["person"]))
             store.set_member_role(member["id"], role)
-            store.audit(operator, "修改角色", f"{name}/{member['person']} {member['role']}->{role}，吊销 {revoked}")
+            sessions = store.clear_member_sessions(member["id"])
+            store.audit(operator, "修改角色", f"{name}/{member['person']} {member['role']}->{role}，吊销 {revoked}，成员会话 {sessions}")
         return 200, store.member(member["id"])
     if len(parts) == 2 and parts[0] == "members" and method == "DELETE":
         member = _member_in(store, name, _int(parts[1], "成员"))
@@ -189,6 +203,25 @@ def _workspace_route(
         store.delete_member(member["id"])
         store.audit(operator, "移出成员", f"{name}/{member['person']}，吊销 {revoked}，取消授权 {dropped}")
         return 200, {"ok": True, "revoked": revoked, "grants": dropped}
+    if len(parts) == 3 and parts[0] == "members" and parts[2] == "password" and method == "PUT":
+        member = _member_in(store, name, _int(parts[1], "成员"))
+        if member["role"] == "ingestor":
+            raise ApiError(400, "只采集角色的成员不能查看记忆，不需要登录密码")
+        store.set_member_password(member["id"], _text(body, "password", strip=False))
+        store.audit(operator, "设置成员密码", f"{name}/{member['person']}")
+        return 200, {"ok": True}
+    if parts == ["groups"] and method == "POST":
+        group = store.set_group(name, _text(body, "name"), body.get("members") if isinstance(body.get("members"), list) else [])
+        store.audit(operator, "新建小组", f"{name}/{group['name']}（{len(group['members'])} 人）")
+        return 201, group
+    if len(parts) == 2 and parts[0] == "groups" and method == "PUT":
+        group = store.set_group(name, parts[1], body.get("members") if isinstance(body.get("members"), list) else [])
+        store.audit(operator, "修改小组", f"{name}/{group['name']}（{len(group['members'])} 人）")
+        return 200, group
+    if len(parts) == 2 and parts[0] == "groups" and method == "DELETE":
+        store.delete_group(name, parts[1])
+        store.audit(operator, "删除小组", f"{name}/{parts[1]}")
+        return 200, {"ok": True}
     if parts == ["clients"] and method == "POST":
         member = store.member(_int(body.get("member_id"), "成员"))
         if not member or member["workspace"] != name:
@@ -350,6 +383,52 @@ def _workspace_route(
         return 200, {"query": query, "columns": columns}
     if parts[:1] == ["experiences"]:
         return _experience_route(handler, operator, method, name, parts, body)
+    # 团队记忆候选（汇总提案）和成员对团队记忆的标记：管理员通过、驳回或裁决。
+    if parts == ["team-proposals"] and method == "GET":
+        state = _query_text(query, "state") or "pending"
+        if state not in {"pending", "approved", "rejected", "flagged", "all"}:
+            raise ApiError(400, "state 只能是 pending、approved、rejected、flagged 或 all")
+        return 200, {"workspace": name, "state": state, "items": app.engine().team_proposals(name, state)}
+    if len(parts) == 3 and parts[0] == "team-proposals" and parts[2] == "approve" and method == "POST":
+        audience = _audience(body.get("audience"))
+        approved = app.engine().approve_proposal(
+            name,
+            parts[1],
+            supersedes=_text(body, "supersedes", required=False),
+            valid_from=_text(body, "validFrom", required=False),
+            valid_to=_text(body, "validTo", required=False),
+            audience=audience,
+        )
+        store.audit(operator, "通过团队提案", f"{name}/{parts[1]}" + (f"，替换 {approved.get('superseded')}" if approved.get("superseded") else "")
+                    + (f"，受众 {_audience_label(audience)}" if audience else ""))
+        return 200, {**approved, "ok": True}
+    if len(parts) == 3 and parts[0] == "team-proposals" and parts[2] == "resolve-perspective" and method == "POST":
+        action = _text(body, "action")
+        if action not in {"merge", "dismiss"}:
+            raise ApiError(400, "action 只能是 merge 或 dismiss")
+        resolved = app.engine().resolve_perspective(
+            name, parts[1], _text(body, "perspectiveId"), action, _text(body, "content", required=False),
+        )
+        store.audit(operator, "处理记忆视角", f"{name}/{parts[1]}/{resolved.get('perspectiveId')}：{action}")
+        return 200, {**resolved, "ok": True}
+    if len(parts) == 3 and parts[0] == "team-proposals" and parts[2] == "reject" and method == "POST":
+        rejected = app.engine().reject_proposal(name, parts[1], _text(body, "reason", required=False))
+        store.audit(operator, "驳回团队提案", f"{name}/{parts[1]}")
+        return 200, {**rejected, "ok": True}
+    if len(parts) == 3 and parts[0] == "team-proposals" and parts[2] == "resolve-flag" and method == "POST":
+        action = _text(body, "action")
+        if action not in {"keep", "archive"}:
+            raise ApiError(400, "action 只能是 keep 或 archive")
+        resolved = app.engine().resolve_flag(name, parts[1], action)
+        store.audit(operator, "裁决记忆标记", f"{name}/{parts[1]}：{action}")
+        return 200, {**resolved, "ok": True}
+    if parts == ["materials"] and method == "GET":
+        limit = _int((query.get("limit") or ["200"])[0], "条数", 1, 1000)
+        return 200, {"workspace": name, "items": app.engine().materials(name, limit)}
+    if len(parts) == 3 and parts[0] == "materials" and parts[2] == "withdraw" and method == "POST":
+        withdrawn = app.engine().withdraw_material(name, parts[1], hard=body.get("hard") is True)
+        store.audit(operator, "撤回资料", f"{name}/{parts[1]}" + ("，彻底删除" if withdrawn.get("hard") else ""))
+        return 200, {**withdrawn, "ok": True}
     # 这个团队的各种维度：记忆统计、常用语、知识库、数据表、图谱、技能、沉淀。
     if parts[:1] == ["view"]:
         if parts[1:] == ["dream"] and method == "POST":
@@ -566,6 +645,74 @@ def _login(handler: "Handler", body: dict[str, Any]) -> dict[str, Any]:
     return {"token": session["token"], "user": {"username": session["username"]}}
 
 
+def _member_login(handler: "Handler", body: dict[str, Any]) -> dict[str, Any]:
+    """成员用自己的团队标识、人员标识和密码登录，只能进成员记忆视图。"""
+    workspace = _text(body, "workspace")
+    person = _text(body, "person")
+    password = _text(body, "password", strip=False)
+    session = handler.server.app.store.member_login(workspace, person, password)
+    if session is None:
+        raise ApiError(401, "团队、成员或密码不正确，或者管理员还没有给这个成员设置登录密码")
+    member = session["member"]
+    handler.server.app.store.audit(f"成员:{workspace}/{person}", "成员登录", f"{workspace}/{person}")
+    return {
+        "token": session["token"],
+        "user": {
+            "kind": "member",
+            "username": member["person"],
+            "workspace": member["workspace"],
+            "displayName": member["display_name"],
+            "role": member["role"],
+        },
+    }
+
+
+def _member_route(handler: "Handler", method: str, path: str, query: dict[str, list[str]]) -> tuple[int, Any]:
+    """成员登录后的只读接口。平台用自己签的短时令牌去问记忆服务的 /member/*，按成员身份过滤。"""
+    app = handler.server.app
+    session = app.store.member_session(_bearer(handler))
+    if session is None:
+        raise ApiError(401, "登录已失效，请重新登录")
+    if method != "GET":
+        raise ApiError(405, "成员视图只读")
+    if path == "/api/member/me":
+        return 200, {
+            "kind": "member",
+            "username": session["person"],
+            "workspace": session["workspace"],
+            "displayName": session["display_name"],
+            "role": session["role"],
+        }
+    token = app.mint(session["workspace"], session["person"], session["role"], ttl=60)
+    engine = app.engine()
+    if path == "/api/member/overview":
+        return 200, engine.member_view(token, "overview")
+    if path == "/api/member/memories":
+        limit = _int((query.get("limit") or ["200"])[0], "条数", 1, 500)
+        offset = _int((query.get("offset") or ["0"])[0], "偏移", 0, 100000)
+        return 200, engine.member_view(
+            token,
+            "memories",
+            limit=str(limit),
+            offset=str(offset),
+            q=_query_text(query, "q"),
+            kind=_query_text(query, "kind"),
+            layer=_query_text(query, "layer"),
+            person=_query_text(query, "person"),
+            sort=_query_text(query, "sort"),
+        )
+    if path == "/api/member/memory":
+        item_id = _query_text(query, "id")
+        if not item_id:
+            raise ApiError(400, "缺少 id")
+        try:
+            return 200, engine.member_view(token, "memory", id=item_id)
+        except EngineNotFound as exc:
+            # 记忆服务对“没有这条”或“没有权限”都回 404，这里原样当 404 返回。
+            raise ApiError(404, "没有这条记忆，或者你没有权限查看") from exc
+    raise ApiError(404, "没有这个接口")
+
+
 def _engine_status(handler: "Handler", *, include_version: bool = True) -> dict[str, Any]:
     app = handler.server.app
     url = app.store.setting("engine_url", "http://127.0.0.1:8765")
@@ -687,14 +834,31 @@ def _view(handler: "Handler", workspace: str, dimension: str, query: dict[str, l
     if dimension not in VIEWS:
         raise ApiError(404, "没有这个维度")
     # full=1 只对图谱有意义：记忆服务会多带一份整张图的实体和关系，供控制台画全图。
-    return handler.server.app.engine().view(
-        workspace,
-        dimension,
-        q=_query_text(query, "q"),
-        entity=_query_text(query, "entity"),
-        device_type=_query_text(query, "device_type"),
-        full="1" if _query_text(query, "full") == "1" else "",
-    )
+    filters = {
+        "q": _query_text(query, "q"),
+        "entity": _query_text(query, "entity"),
+        "device_type": _query_text(query, "device_type"),
+        "full": "1" if _query_text(query, "full") == "1" else "",
+    }
+    if dimension == "requests":
+        # 请求追踪的筛选条件，按原样转给记忆服务。
+        for key in ("trace_id", "tool", "caller", "status", "since", "until", "min_ms", "limit", "page", "sort"):
+            filters[key] = _query_text(query, key)
+    return handler.server.app.engine().view(workspace, dimension, **filters)
+
+
+def _libraries(handler: "Handler") -> dict[str, Any]:
+    """记忆服务上已有的库，标出哪些还没有在平台登记成团队。"""
+    app = handler.server.app
+    payload = app.engine().libraries()
+    items = payload.get("items") if isinstance(payload.get("items"), list) else []
+    registered = {row["name"] for row in app.store.workspaces()}
+    current = str(payload.get("current") or "")
+    return {
+        "items": [{"name": str(name), "registered": str(name) in registered} for name in items],
+        "current": current,
+        "unregistered": [str(name) for name in items if str(name) not in registered],
+    }
 
 
 def _set_dream(handler: "Handler", operator: str, body: dict[str, Any]) -> tuple[int, Any]:
@@ -882,6 +1046,28 @@ def _overview(handler: "Handler") -> dict[str, Any]:
         },
         "audit": store.recent_audit(12),
     }
+
+
+def _audience(raw: Any) -> dict[str, list[str]] | None:
+    """审核通过时的受众范围。没传或两组都为空返回 None，表示面向全团队。"""
+    if not isinstance(raw, dict):
+        return None
+    out: dict[str, list[str]] = {}
+    for key in ("persons", "groups"):
+        values = raw.get(key)
+        out[key] = [str(name).strip()[:80] for name in values if isinstance(name, str) and name.strip()][:100] if isinstance(values, list) else []
+    if not out["persons"] and not out["groups"]:
+        return None
+    return out
+
+
+def _audience_label(audience: dict[str, list[str]]) -> str:
+    parts = []
+    if audience.get("persons"):
+        parts.append("成员 " + "、".join(audience["persons"][:5]))
+    if audience.get("groups"):
+        parts.append("小组 " + "、".join(audience["groups"][:5]))
+    return "；".join(parts)
 
 
 def _member(store: Any, workspace: str, person: str) -> dict[str, Any]:

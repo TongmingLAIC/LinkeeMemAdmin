@@ -241,3 +241,40 @@ body { margin: 0; background: var(--canvas); color: var(--ink); -webkit-font-smo
   .member-pane { grid-template-columns: minmax(0, 1fr); }
   .member-list { border-right: 0; border-bottom: 1px solid #EEF1F6; padding: 0 0 8px; }
 }
+
+/* ---- 成员登录后的「我的记忆」 ---- */
+
+.member-shell { min-height: 100vh; background: var(--bg, #F6F8FC); }
+.member-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 24px; background: #fff; border-bottom: 1px solid #EEF1F6; }
+.member-account { display: flex; align-items: center; gap: 10px; }
+.member-name { font-size: 13px; font-weight: 600; }
+.member-content { margin: 0 auto; }
+.member-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+
+.kind-donut { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
+.kind-donut svg { width: 168px; height: 168px; flex: none; }
+.donut-total { font-size: 26px; font-weight: 700; fill: var(--text, #1E293B); }
+.donut-label { font-size: 11px; fill: var(--faint, #94A3B8); }
+.donut-legend { flex: 1; min-width: 150px; display: grid; gap: 8px; }
+.donut-legend-row { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 42px; align-items: center; gap: 8px; font-size: 13px; }
+.donut-legend-row i { width: 10px; height: 10px; border-radius: 3px; display: block; }
+.donut-legend-row b { font-weight: 600; }
+.donut-legend-row small { color: var(--faint, #94A3B8); text-align: right; font-size: 11px; }
+
+.layer-stack { display: grid; gap: 14px; }
+.stack-bar { display: flex; height: 22px; border-radius: 8px; overflow: hidden; background: #EEF1F6; }
+.stack-bar i { display: block; height: 100%; }
+
+.heatmap { display: grid; grid-template-columns: repeat(15, 1fr); gap: 4px; max-width: 360px; }
+.heat-cell { display: block; aspect-ratio: 1; border-radius: 4px; background: #EEF1F6; }
+.heat-1 { background: #D6E4FF; }
+.heat-2 { background: #91B6F0; }
+.heat-3 { background: #4F7ED0; }
+.heat-4 { background: #1D4FA8; }
+
+.people-bars { margin-top: 0; }
+.people-row { display: grid; gap: 4px; }
+.people-row > span { display: flex; justify-content: space-between; gap: 8px; }
+.people-row b { font-weight: 600; color: var(--text, #1E293B); }
+
+.login-mode { margin-bottom: 18px; }
