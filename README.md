@@ -5,6 +5,10 @@
 <p align="center">The admin platform for LinkeeMem · Teams, members, access tokens and memory governance</p>
 
 <p align="center">
+  Works together with the memory engine project <a href="https://github.com/TongmingLAIC/LinkeeMem">LinkeeMem</a> · memory content and MCP tools stay in the engine
+</p>
+
+<p align="center">
   <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
@@ -16,7 +20,7 @@
 
 ## What LinkeeMemAdmin is
 
-**LinkeeMemAdmin is the admin platform for [LinkeeMem](https://github.com/TongmingLAIC/LinkeeMem), the memory component of Linkee OS. It registers teams, members and clients, issues access tokens, and records token revocations, cross-person grants and experience decisions on the memory service.** It runs as a separate process and exposes no MCP tools. Memory content stays in LinkeeMem; the platform manages it through LinkeeMem's `/admin` API.
+**LinkeeMemAdmin is the admin platform for [LinkeeMem](https://github.com/TongmingLAIC/LinkeeMem), the memory component of Linkee OS, and is meant to be used together with that memory engine project. It registers teams, members and clients, issues access tokens, and records token revocations, cross-person grants and experience decisions on the memory service.** It runs as a separate process and exposes no MCP tools; without LinkeeMem it has no memories to manage. Memory content stays in LinkeeMem; the platform manages it through LinkeeMem's `/admin` API.
 
 - **Without a team public key, the platform is not needed.** LinkeeMem is then a plain MCP server: local stdio or cloud HTTP with one shared token, and it comes with a built-in page for looking at the library.
 - **Team management is an enterprise add-on.** When memories must be isolated per person and per team, give LinkeeMem the platform's public key. From then on the LinkeeMem HTTP endpoint accepts only tokens issued by the platform; local stdio does not go through this check.

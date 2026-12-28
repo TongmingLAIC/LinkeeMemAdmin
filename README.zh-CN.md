@@ -5,6 +5,10 @@
 <p align="center">LinkeeMem 的管理平台 · 团队、成员、访问令牌与记忆治理的控制台</p>
 
 <p align="center">
+  配合记忆引擎项目 <a href="https://github.com/TongmingLAIC/LinkeeMem">LinkeeMem（众忆）</a> 使用 · 记忆正文和 MCP 工具都在记忆引擎里
+</p>
+
+<p align="center">
   <a href="README.md">English</a> · <strong>简体中文</strong>
 </p>
 
@@ -16,7 +20,7 @@
 
 ## LinkeeMemAdmin 是什么
 
-**LinkeeMemAdmin 是 [LinkeeMem](https://github.com/TongmingLAIC/LinkeeMem) 的管理平台。LinkeeMem 是灵玑（Linkee OS）的记忆能力组件；管理平台负责登记团队、成员和接入端，签发访问令牌，并在记忆服务上登记令牌吊销、跨人授权和经验审批。** 它单独运行，不提供 MCP 工具。记忆正文仍在 LinkeeMem 里，平台通过它的 `/admin` 接口管理。
+**LinkeeMemAdmin 是 [LinkeeMem](https://github.com/TongmingLAIC/LinkeeMem) 的管理平台，要和记忆引擎项目 LinkeeMem 一起使用。LinkeeMem 是灵玑（Linkee OS）的记忆能力组件；管理平台负责登记团队、成员和接入端，签发访问令牌，并在记忆服务上登记令牌吊销、跨人授权和经验审批。** 它单独运行，不提供 MCP 工具，离开 LinkeeMem 就没有记忆可管。记忆正文仍在 LinkeeMem 里，平台通过它的 `/admin` 接口管理。
 
 - **不配团队公钥时，用不着这个平台。** 那时 LinkeeMem 就是一套正常的 MCP：本地 stdio 或云端 HTTP 用一把共享令牌，它自己带一个内置页面可以看库里的内容。
 - **团队管理是企业增强。** 需要按人、按团队隔离时，把平台的公钥配到 LinkeeMem。配上之后，LinkeeMem 的 HTTP 入口只接受平台签发的令牌；本地 stdio 不经过这道校验。
