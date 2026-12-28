@@ -80,7 +80,9 @@ class EngineHandler(BaseHTTPRequestHandler):
             self._json({"workspace": query.get("workspace", [""])[0], "items": [
                 {"id": "p-1", "kind": "fact", "content": "周会在周一", "person": "zhangsan", "layer": "team", "origin": "rollup",
                  "reviewStatus": "pending", "people": ["zhangsan"], "sourceIds": ["m-1"], "conflicts": ["t-old"], "suggestedSupersedes": "t-old",
-                 "flags": [], "submittedBy": "zhangsan", "approvedBy": "", "approvedAt": "", "rejectedReason": "", "occurredAt": "", "createdAt": 1_700_000_000},
+                 "flags": [], "submittedBy": "zhangsan", "approvedBy": "", "approvedAt": "", "rejectedReason": "", "occurredAt": "", "createdAt": 1_700_000_000,
+                 "singleSource": True, "audience": {"persons": [], "groups": []}, "confirmations": [], "confirmCount": 0,
+                 "perspectives": [{"id": "p-view", "person": "lisi", "content": "只针对主库", "status": "open", "createdAt": ""}]},
             ]})
             return
         if path == "/admin/materials":
@@ -162,7 +164,16 @@ class EngineHandler(BaseHTTPRequestHandler):
             reply = {"id": payload.get("id"), "reviewStatus": "approved", "layer": "team"}
             if payload.get("supersedes"):
                 reply["superseded"] = payload["supersedes"]
+            if payload.get("audience"):
+                reply["audience"] = payload["audience"]
             self._json(reply)
+            return
+        if path == "/admin/team-proposals/resolve-perspective":
+            if payload.get("perspectiveId") == "missing":
+                self._json({"error": "没有这个视角：missing"}, 400)
+                return
+            self._json({"id": payload.get("id"), "perspectiveId": payload.get("perspectiveId"), "status": "merged" if payload.get("action") == "merge" else "dismissed",
+                        "contentUpdated": bool(payload.get("content"))})
             return
         if path == "/admin/team-proposals/reject":
             self._json({"id": payload.get("id"), "reviewStatus": "rejected"})
@@ -623,6 +634,56 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(libs["unregistered"], ["beta", "shared"])
         self.assertEqual([item for item in libs["items"] if item["name"] == "alpha"][0]["registered"], True)
         self.assertEqual(self.store.recent_audit(10)[0]["action"], "撤回资料")
+
+    def test_groups_audience_and_perspective_resolution(self):
+        self.signIn()
+        self.call("POST", "/api/workspaces", {"name": "alpha"})
+        _s, zhang = self.call("POST", "/api/workspaces/alpha/members", {"person": "zhangsan", "role": "member"})
+        _s, lisi = self.call("POST", "/api/workspaces/alpha/members", {"person": "lisi", "role": "member"})
+        # 小组：成员必须是这个团队的人。
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/groups", {"name": "cs", "members": ["nobody"]})[0], 400)
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/groups", {"name": "", "members": []})[0], 400)
+        status, group = self.call("POST", "/api/workspaces/alpha/groups", {"name": "cs", "members": ["zhangsan", "zhangsan"]})
+        self.assertEqual((status, group["members"]), (201, ["zhangsan"]))
+        status, listed = self.call("GET", "/api/workspaces/alpha")
+        self.assertEqual([(item["name"], item["members"]) for item in listed["groups"]], [("cs", ["zhangsan"])])
+        status, updated = self.call("PUT", "/api/workspaces/alpha/groups/cs", {"members": ["zhangsan", "lisi"]})
+        self.assertEqual((status, updated["members"]), (200, ["lisi", "zhangsan"]))
+
+        # 成员登录时，平台签给记忆服务的令牌带上所在小组。
+        self.call("PUT", f"/api/workspaces/alpha/members/{zhang['id']}/password", {"password": "password-1"})
+        _s, login = self.call("POST", "/api/member/login", {"workspace": "alpha", "person": "zhangsan", "password": "password-1"})
+        operator = self.token
+        self.token = login["token"]
+        self.assertEqual(self.call("GET", "/api/member/overview")[0], 200)
+        self.assertEqual(self.engine.member_calls[-1][1].get("groups"), ["cs"])
+        self.token = operator
+
+        # 审核通过时可以指定受众；面向全团队时不带 audience。
+        status, approved = self.call("POST", "/api/workspaces/alpha/team-proposals/p-1/approve",
+                                     {"supersedes": "t-old", "audience": {"persons": [], "groups": ["cs"]}})
+        self.assertEqual((status, approved["audience"]), (200, {"persons": [], "groups": ["cs"]}))
+        self.assertEqual(self.engine.calls[-1][1]["audience"], {"persons": [], "groups": ["cs"]})
+        self.call("POST", "/api/workspaces/alpha/team-proposals/p-1/approve", {"audience": {"persons": [], "groups": []}})
+        self.assertNotIn("audience", self.engine.calls[-1][1])
+
+        # 成员的不同视角：合并或忽略。
+        status, merged = self.call("POST", "/api/workspaces/alpha/team-proposals/p-1/resolve-perspective",
+                                   {"perspectiveId": "p-view", "action": "merge", "content": "只针对主库"})
+        self.assertEqual((status, merged["status"], merged["contentUpdated"]), (200, "merged", True))
+        self.assertEqual(self.engine.calls[-1], ("/admin/team-proposals/resolve-perspective",
+                                                 {"workspace": "alpha", "id": "p-1", "perspectiveId": "p-view", "action": "merge", "content": "只针对主库"}))
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/team-proposals/p-1/resolve-perspective",
+                                   {"perspectiveId": "p-view", "action": "close"})[0], 400)
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/team-proposals/p-1/resolve-perspective",
+                                   {"perspectiveId": "missing", "action": "dismiss"})[0], 502)
+
+        # 移出成员时，他从小组成员里拿掉；小组可以删除。
+        self.assertEqual(self.call("DELETE", f"/api/workspaces/alpha/members/{lisi['id']}")[0], 200)
+        self.assertEqual(self.call("GET", "/api/workspaces/alpha")[1]["groups"][0]["members"], ["zhangsan"])
+        self.assertEqual(self.call("DELETE", "/api/workspaces/alpha/groups/cs")[0], 200)
+        self.assertEqual(self.call("DELETE", "/api/workspaces/alpha/groups/cs")[0], 400)
+        self.assertEqual(self.call("GET", "/api/workspaces/alpha")[1]["groups"], [])
 
     def test_member_sessions_follow_password_and_role_changes(self):
         self.signIn()

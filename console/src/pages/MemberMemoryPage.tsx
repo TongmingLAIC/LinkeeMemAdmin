@@ -243,6 +243,9 @@ function MemberMemoryDrawer({ itemId, onClose }: { itemId?: string; onClose: () 
           <KindTag kind={item.kind} />
           <LayerTag layer={item.layer} person={item.layer === "member" ? item.person : undefined} />
           {item.validTo ? <Tag bordered={false}>到期 {item.validTo.slice(0, 10)}</Tag> : null}
+          {item.audience && (item.audience.persons.length || item.audience.groups.length)
+            ? <Tag color="blue" bordered={false}>仅限 {[...item.audience.persons, ...item.audience.groups.map(name => `小组 ${name}`)].join("、")}</Tag> : null}
+          {(item.confirmCount ?? 0) > 0 ? <Tag color="green" bordered={false}>{item.confirmCount} 人确认</Tag> : null}
         </div>
         <Typography.Paragraph className="full-text" copyable style={{ whiteSpace: "pre-wrap", margin: 0 }}>{item.content}</Typography.Paragraph>
         <dl className="kv">
@@ -260,6 +263,12 @@ function MemberMemoryDrawer({ itemId, onClose }: { itemId?: string; onClose: () 
           {kv("替代了", item.supersedes)}
           {item.device ? kv("设备", `${item.device.name || item.device.id}（${item.device.type}）`) : null}
         </dl>
+        {(item.perspectives ?? []).length > 0 && <div style={{ marginTop: 12 }}>
+          <Typography.Text strong>不同视角</Typography.Text>
+          {(item.perspectives ?? []).map(view => <div key={view.person} style={{ marginTop: 6, padding: "6px 10px", borderRadius: 6, background: "#F8FAFC", border: "1px solid #E2E8F0" }}>
+            <strong>{view.person}</strong>：{view.content}
+          </div>)}
+        </div>}
       </div>}
   </Drawer>;
 }

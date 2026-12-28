@@ -41,11 +41,13 @@ class AdminApp:
     def mint(self, workspace: str, person: str, role: str, ttl: int = 300) -> str:
         """给演练用的临时令牌：几分钟有效，不登记签发记录，也不显示给任何人。"""
         now = int(time.time())
-        return sign_rs256(
-            self.private,
-            {"sub": person, "ws": workspace, "role": role, "client": "admin-console",
-             "jti": uuid.uuid4().hex, "iat": now, "exp": now + ttl},
-        )
+        claims: dict[str, Any] = {"sub": person, "ws": workspace, "role": role, "client": "admin-console",
+                                  "jti": uuid.uuid4().hex, "iat": now, "exp": now + ttl}
+        # 成员所在的小组写进令牌，记忆服务靠它判断 audience.groups 的团队记忆能否看到。
+        groups = self.store.groups_for(workspace, person)
+        if groups:
+            claims["groups"] = groups
+        return sign_rs256(self.private, claims)
 
     def issue(self, operator: str, workspace: str, client_id: int, hours: int) -> tuple[str, str, int]:
         """签发一把令牌，返回 (jti, 令牌, 到期时间)。"""
@@ -66,6 +68,9 @@ class AdminApp:
             "iat": now,
             "exp": exp,
         }
+        groups = self.store.groups_for(workspace, client["person"])
+        if groups:
+            claims["groups"] = groups
         has_device = any(
             str(client.get(k) or "").strip()
             for k in ("device_id", "device_type", "device_name", "device_platform")

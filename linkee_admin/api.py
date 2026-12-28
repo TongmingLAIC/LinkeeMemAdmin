@@ -153,6 +153,7 @@ def _workspace_route(
             "clients": store.clients(name),
             "tokens": [_token_row(row) for row in store.issued(name)],
             "grants": store.grants(name),
+            "groups": store.groups(name),
         }
     if parts == ["members"] and method == "POST":
         role = _text(body, "role", required=False) or "member"
@@ -189,6 +190,18 @@ def _workspace_route(
             raise ApiError(400, "只采集角色的成员不能查看记忆，不需要登录密码")
         store.set_member_password(member["id"], _text(body, "password", strip=False))
         store.audit(operator, "设置成员密码", f"{name}/{member['person']}")
+        return 200, {"ok": True}
+    if parts == ["groups"] and method == "POST":
+        group = store.set_group(name, _text(body, "name"), body.get("members") if isinstance(body.get("members"), list) else [])
+        store.audit(operator, "新建小组", f"{name}/{group['name']}（{len(group['members'])} 人）")
+        return 201, group
+    if len(parts) == 2 and parts[0] == "groups" and method == "PUT":
+        group = store.set_group(name, parts[1], body.get("members") if isinstance(body.get("members"), list) else [])
+        store.audit(operator, "修改小组", f"{name}/{group['name']}（{len(group['members'])} 人）")
+        return 200, group
+    if len(parts) == 2 and parts[0] == "groups" and method == "DELETE":
+        store.delete_group(name, parts[1])
+        store.audit(operator, "删除小组", f"{name}/{parts[1]}")
         return 200, {"ok": True}
     if parts == ["clients"] and method == "POST":
         member = store.member(_int(body.get("member_id"), "成员"))
@@ -364,15 +377,27 @@ def _workspace_route(
             raise ApiError(400, "state 只能是 pending、approved、rejected、flagged 或 all")
         return 200, {"workspace": name, "state": state, "items": app.engine().team_proposals(name, state)}
     if len(parts) == 3 and parts[0] == "team-proposals" and parts[2] == "approve" and method == "POST":
+        audience = _audience(body.get("audience"))
         approved = app.engine().approve_proposal(
             name,
             parts[1],
             supersedes=_text(body, "supersedes", required=False),
             valid_from=_text(body, "validFrom", required=False),
             valid_to=_text(body, "validTo", required=False),
+            audience=audience,
         )
-        store.audit(operator, "通过团队提案", f"{name}/{parts[1]}" + (f"，替换 {approved.get('superseded')}" if approved.get("superseded") else ""))
+        store.audit(operator, "通过团队提案", f"{name}/{parts[1]}" + (f"，替换 {approved.get('superseded')}" if approved.get("superseded") else "")
+                    + (f"，受众 {_audience_label(audience)}" if audience else ""))
         return 200, {**approved, "ok": True}
+    if len(parts) == 3 and parts[0] == "team-proposals" and parts[2] == "resolve-perspective" and method == "POST":
+        action = _text(body, "action")
+        if action not in {"merge", "dismiss"}:
+            raise ApiError(400, "action 只能是 merge 或 dismiss")
+        resolved = app.engine().resolve_perspective(
+            name, parts[1], _text(body, "perspectiveId"), action, _text(body, "content", required=False),
+        )
+        store.audit(operator, "处理记忆视角", f"{name}/{parts[1]}/{resolved.get('perspectiveId')}：{action}")
+        return 200, {**resolved, "ok": True}
     if len(parts) == 3 and parts[0] == "team-proposals" and parts[2] == "reject" and method == "POST":
         rejected = app.engine().reject_proposal(name, parts[1], _text(body, "reason", required=False))
         store.audit(operator, "驳回团队提案", f"{name}/{parts[1]}")
@@ -743,6 +768,28 @@ def _overview(handler: "Handler") -> dict[str, Any]:
         },
         "audit": store.recent_audit(12),
     }
+
+
+def _audience(raw: Any) -> dict[str, list[str]] | None:
+    """审核通过时的受众范围。没传或两组都为空返回 None，表示面向全团队。"""
+    if not isinstance(raw, dict):
+        return None
+    out: dict[str, list[str]] = {}
+    for key in ("persons", "groups"):
+        values = raw.get(key)
+        out[key] = [str(name).strip()[:80] for name in values if isinstance(name, str) and name.strip()][:100] if isinstance(values, list) else []
+    if not out["persons"] and not out["groups"]:
+        return None
+    return out
+
+
+def _audience_label(audience: dict[str, list[str]]) -> str:
+    parts = []
+    if audience.get("persons"):
+        parts.append("成员 " + "、".join(audience["persons"][:5]))
+    if audience.get("groups"):
+        parts.append("小组 " + "、".join(audience["groups"][:5]))
+    return "；".join(parts)
 
 
 def _member(store: Any, workspace: str, person: str) -> dict[str, Any]:

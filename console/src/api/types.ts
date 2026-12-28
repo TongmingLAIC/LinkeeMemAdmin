@@ -66,9 +66,12 @@ export interface IssuedToken {
 
 export interface Grant { reader: string; subject: string; created_at: number }
 
+/** 团队里的小组。成员所在小组写进令牌的 groups 声明，团队记忆的 audience.groups 按小组名指定受众。 */
+export interface MemberGroup { workspace: string; name: string; members: string[]; created_at?: number }
+
 export interface WorkspaceDetail {
   name: string; title: string; created_at: number;
-  members: Member[]; clients: Client[]; tokens: IssuedToken[]; grants: Grant[];
+  members: Member[]; clients: Client[]; tokens: IssuedToken[]; grants: Grant[]; groups: MemberGroup[];
 }
 
 /** 记忆服务返回的待评测经验。列表只有摘录，打开详情才有全文。 */
@@ -188,12 +191,24 @@ export interface Person { workspace: string; workspaceTitle: string; person: str
 
 /* ---- 团队提案与标记（/admin/team-proposals） ---- */
 
+/** 团队记忆的受众范围：两组都为空表示面向全团队。 */
+export interface Audience { persons: string[]; groups: string[] }
+
+/** 成员对一条团队记忆写下的不同理解。open 等待管理员合并（merged）或忽略（dismissed）。 */
+export interface Perspective { id: string; person: string; content: string; status: string; createdAt?: string; updatedAt?: string; resolvedBy?: string; resolvedAt?: string }
+
 /** 一条待审的团队记忆候选，或者一条被成员标记的团队记忆。 */
 export interface TeamProposal {
   id: string; kind: string; content: string; person: string; layer: "team"; origin: string;
   reviewStatus: string; people: string[]; sourceIds: string[]; conflicts: string[];
   suggestedSupersedes: string; flags: unknown[]; submittedBy: string; approvedBy: string; approvedAt: string;
   rejectedReason: string; occurredAt: string; createdAt: number;
+  /** 依据只有一个人：审核时提醒管理员，避免个人结论直接变成全团队记忆。 */
+  singleSource?: boolean;
+  audience?: Audience;
+  perspectives?: Perspective[];
+  confirmations?: Array<{ person: string; at: string }>;
+  confirmCount?: number;
 }
 export interface TeamProposalsView { workspace: string; state: string; items: TeamProposal[] }
 
@@ -226,11 +241,12 @@ export interface LibrariesView { items: LibraryItem[]; current: string; unregist
 export interface MemberMemorySummary {
   id: string; kind: string; layer: Layer; person: string; excerpt: string;
   recallCount: number; lastRecalledAt: number | null; createdAt: number; validTo: string;
+  audience?: Audience | null; perspectiveCount?: number; confirmCount?: number;
 }
 export interface MemberMemory extends MemberMemorySummary {
   content: string; agent: string; origin: string; reviewStatus: string;
   updatedAt: number; occurredAt: string; validFrom: string; supersedes: string; sourceCount: number;
-  device?: DeviceInfo;
+  device?: DeviceInfo; perspectives?: Array<{ person: string; content: string }>;
 }
 export interface MemberMemoryList { total: number; offset: number; limit: number; items: MemberMemorySummary[] }
 export interface MemberPersonCount { person: string; layer: Layer; count: number }

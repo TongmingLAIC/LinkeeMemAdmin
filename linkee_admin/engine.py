@@ -75,14 +75,18 @@ class EngineClient:
         return items if isinstance(items, list) else []
 
     def approve_proposal(
-        self, workspace: str, item_id: str, *, supersedes: str = "", valid_from: str = "", valid_to: str = ""
+        self, workspace: str, item_id: str, *, supersedes: str = "", valid_from: str = "", valid_to: str = "",
+        audience: dict[str, list[str]] | None = None,
     ) -> dict[str, Any]:
-        """通过一条团队记忆候选。有冲突时必须给出 supersedes 替换哪条旧记忆。"""
-        return self._send(
-            "POST",
-            "/admin/team-proposals/approve",
-            {"workspace": workspace, "id": item_id, "supersedes": supersedes, "validFrom": valid_from, "validTo": valid_to},
-        )
+        """通过一条团队记忆候选。有冲突时必须给出 supersedes 替换哪条旧记忆。
+
+        audience 给出这条记忆面向哪些人（persons）或小组（groups）；不传表示面向全团队。
+        """
+        payload: dict[str, Any] = {"workspace": workspace, "id": item_id, "supersedes": supersedes,
+                                   "validFrom": valid_from, "validTo": valid_to}
+        if audience is not None:
+            payload["audience"] = audience
+        return self._send("POST", "/admin/team-proposals/approve", payload)
 
     def reject_proposal(self, workspace: str, item_id: str, reason: str = "") -> dict[str, Any]:
         return self._send("POST", "/admin/team-proposals/reject", {"workspace": workspace, "id": item_id, "reason": reason})
@@ -90,6 +94,14 @@ class EngineClient:
     def resolve_flag(self, workspace: str, item_id: str, action: str) -> dict[str, Any]:
         """裁决成员对团队记忆的质疑：keep 保留并清掉标记，archive 归档。"""
         return self._send("POST", "/admin/team-proposals/resolve-flag", {"workspace": workspace, "id": item_id, "action": action})
+
+    def resolve_perspective(self, workspace: str, item_id: str, perspective_id: str, action: str, content: str = "") -> dict[str, Any]:
+        """处理成员对团队记忆写下的不同视角：merge 合并进正文（可同时改写 content），dismiss 忽略。"""
+        return self._send(
+            "POST",
+            "/admin/team-proposals/resolve-perspective",
+            {"workspace": workspace, "id": item_id, "perspectiveId": perspective_id, "action": action, "content": content},
+        )
 
     def materials(self, workspace: str, limit: int = 200) -> list[dict[str, Any]]:
         """交给后台沉淀的资料：是什么、处理到哪一步、抽出了几条记忆。"""

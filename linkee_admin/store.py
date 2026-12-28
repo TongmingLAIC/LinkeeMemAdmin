@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -90,6 +91,13 @@ class Store:
               subject TEXT NOT NULL,
               created_at INTEGER NOT NULL,
               PRIMARY KEY (workspace, reader, subject)
+            );
+            CREATE TABLE IF NOT EXISTS member_groups (
+              workspace TEXT NOT NULL,
+              name TEXT NOT NULL,
+              members TEXT NOT NULL DEFAULT '[]',
+              created_at INTEGER NOT NULL,
+              PRIMARY KEY (workspace, name)
             );
             CREATE TABLE IF NOT EXISTS audit (
               id INTEGER PRIMARY KEY,
@@ -452,12 +460,74 @@ class Store:
 
     def delete_member(self, member_id: int) -> None:
         with self._lock:
+            row = self._db.execute("SELECT workspace, person FROM members WHERE id = ?", (member_id,)).fetchone()
             self._db.execute("DELETE FROM clients WHERE member_id = ?", (member_id,))
             self._db.execute("DELETE FROM member_sessions WHERE member_id = ?", (member_id,))
             cursor = self._db.execute("DELETE FROM members WHERE id = ?", (member_id,))
             self._db.commit()
         if cursor.rowcount != 1:
             raise ValueError("成员不存在")
+        if row is not None:
+            self.remove_from_groups(row["workspace"], row["person"])
+
+    def groups(self, workspace: str) -> list[dict[str, Any]]:
+        """团队里的小组：名字和成员名单。团队记忆的 audience.groups 按小组名指定受众。"""
+        items = []
+        for row in self._all("SELECT workspace, name, members, created_at FROM member_groups WHERE workspace = ? ORDER BY name", (workspace,)):
+            items.append({"workspace": row["workspace"], "name": row["name"], "members": _names(row["members"]), "created_at": row["created_at"]})
+        return items
+
+    def set_group(self, workspace: str, name: str, members: Any) -> dict[str, Any]:
+        """新建或更新一个小组。成员必须是这个团队的成员，不在名单里的会被拒绝。"""
+        label = _group_name(name)
+        if not isinstance(members, list):
+            raise ValueError("members 要是成员标识的数组")
+        known = {item["person"] for item in self.members(workspace)}
+        chosen: list[str] = []
+        for raw in members:
+            person = str(raw).strip()
+            if not person:
+                continue
+            if person not in known:
+                raise ValueError(f"{person} 不是这个团队的成员")
+            if person not in chosen:
+                chosen.append(person)
+        with self._lock:
+            self._db.execute(
+                """
+                INSERT INTO member_groups (workspace, name, members, created_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT(workspace, name) DO UPDATE SET members = excluded.members
+                """,
+                (workspace, label, json.dumps(sorted(chosen), ensure_ascii=False), int(time.time())),
+            )
+            self._db.commit()
+        return {"workspace": workspace, "name": label, "members": sorted(chosen)}
+
+    def delete_group(self, workspace: str, name: str) -> None:
+        with self._lock:
+            cursor = self._db.execute("DELETE FROM member_groups WHERE workspace = ? AND name = ?", (workspace, _group_name(name)))
+            self._db.commit()
+        if cursor.rowcount != 1:
+            raise ValueError("小组不存在")
+
+    def groups_for(self, workspace: str, person: str) -> list[str]:
+        """这个人所在的小组名，签令牌时写进 groups 声明。"""
+        return [item["name"] for item in self.groups(workspace) if person in item["members"]]
+
+    def remove_from_groups(self, workspace: str, person: str) -> int:
+        """成员移出团队时，把他从所有小组里拿掉。"""
+        changed = 0
+        with self._lock:
+            rows = self._db.execute("SELECT name, members FROM member_groups WHERE workspace = ?", (workspace,)).fetchall()
+            for row in rows:
+                members = _names(row["members"])
+                if person in members:
+                    left = [item for item in members if item != person]
+                    self._db.execute("UPDATE member_groups SET members = ? WHERE workspace = ? AND name = ?",
+                                     (json.dumps(left, ensure_ascii=False), workspace, row["name"]))
+                    changed += 1
+            self._db.commit()
+        return changed
 
     def delete_client(self, client_id: int) -> None:
         with self._lock:
@@ -545,6 +615,23 @@ def verify_password(password: str, stored: str) -> bool:
     except (ValueError, TypeError):
         return False
     return hmac.compare_digest(digest.hex(), digest_hex)
+
+
+def _names(raw: Any) -> list[str]:
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return []
+    return [str(item) for item in parsed if isinstance(item, str) and str(item).strip()] if isinstance(parsed, list) else []
+
+
+def _group_name(value: str) -> str:
+    label = str(value or "").strip()
+    if not label:
+        raise ValueError("请填写小组名")
+    if len(label) > 80:
+        raise ValueError("小组名最多 80 个字符")
+    return label
 
 
 def _username(value: str) -> str:
