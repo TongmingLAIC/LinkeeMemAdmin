@@ -4,16 +4,19 @@ import { AppLayout } from "./layout/AppLayout";
 import { AuditPage } from "./pages/AuditPage";
 import { ConnectionPage } from "./pages/ConnectionPage";
 import { LoginPage } from "./pages/LoginPage";
+import { MemberMemoryPage } from "./pages/MemberMemoryPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { PeoplePage } from "./pages/PeoplePage";
 import { PersonalMemoryPage } from "./pages/PersonalMemoryPage";
 import { TokensPage } from "./pages/TokensPage";
 import { WorkspaceDetailPage } from "./pages/WorkspaceDetailPage";
 import { WorkspacesPage } from "./pages/WorkspacesPage";
+import { MemberLayout } from "./layout/MemberLayout";
 
 export function App() {
   const session = useSession();
   if (!session) return <LoginPage />;
+  if (session.user.kind === "member") return <MemberLayout session={session}><MemberMemoryPage /></MemberLayout>;
   return <AppLayout session={session}>
     <Routes>
       <Route path="/overview" element={<OverviewPage />} />

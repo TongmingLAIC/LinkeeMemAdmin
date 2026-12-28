@@ -29,7 +29,7 @@ export interface Overview {
 
 export interface Settings { engineUrl: string; hasToken: boolean; tokenHint: string; publicKeyPath: string }
 
-export interface Member { id: number; person: string; display_name: string; role: Role; created_at: number }
+export interface Member { id: number; person: string; display_name: string; role: Role; created_at: number; has_password?: number | boolean }
 
 /** 登记的接入端。绑定设备时签出的令牌带 device 声明，记忆服务只认令牌里的设备，请求头改不了。 */
 export interface Client {
@@ -185,3 +185,59 @@ export interface EvolutionView {
 
 /** 跨团队的成员和他自己的个人记忆数。personal 为 null 表示记忆服务上读不到，和 0 条区分开。 */
 export interface Person { workspace: string; workspaceTitle: string; person: string; displayName: string; role: Role; personal: number | null }
+
+/* ---- 团队提案与标记（/admin/team-proposals） ---- */
+
+/** 一条待审的团队记忆候选，或者一条被成员标记的团队记忆。 */
+export interface TeamProposal {
+  id: string; kind: string; content: string; person: string; layer: "team"; origin: string;
+  reviewStatus: string; people: string[]; sourceIds: string[]; conflicts: string[];
+  suggestedSupersedes: string; flags: unknown[]; submittedBy: string; approvedBy: string; approvedAt: string;
+  rejectedReason: string; occurredAt: string; createdAt: number;
+}
+export interface TeamProposalsView { workspace: string; state: string; items: TeamProposal[] }
+
+/* ---- 来源资料（/admin/materials） ---- */
+
+export interface MaterialItem {
+  id: string; tool: string; label: string; status: string; chars: number; sha256: string;
+  createdAt: number; memories: number; memoriesTotal: number;
+}
+export interface MaterialsView { workspace: string; items: MaterialItem[] }
+
+/* ---- 请求追踪（/admin/requests） ---- */
+
+export interface RequestTraceItem {
+  trace_id: string; tool: string; profile: string; caller: string; person: string; transport: string;
+  status: string; started_at: string; duration_ms: number; [key: string]: unknown;
+}
+export interface RequestTraceView {
+  items: RequestTraceItem[]; total: number; page: number; limit: number; enabled: boolean;
+  request?: RequestTraceItem | null; spans?: Array<Record<string, unknown>>;
+}
+
+/* ---- 记忆服务上已有的库 ---- */
+
+export interface LibraryItem { name: string; registered: boolean }
+export interface LibrariesView { items: LibraryItem[]; current: string; unregistered: string[] }
+
+/* ---- 成员登录视图（/api/member/*，管理端用成员的短时令牌问记忆服务的 /member/*） ---- */
+
+export interface MemberMemorySummary {
+  id: string; kind: string; layer: Layer; person: string; excerpt: string;
+  recallCount: number; lastRecalledAt: number | null; createdAt: number; validTo: string;
+}
+export interface MemberMemory extends MemberMemorySummary {
+  content: string; agent: string; origin: string; reviewStatus: string;
+  updatedAt: number; occurredAt: string; validFrom: string; supersedes: string; sourceCount: number;
+  device?: DeviceInfo;
+}
+export interface MemberMemoryList { total: number; offset: number; limit: number; items: MemberMemorySummary[] }
+export interface MemberPersonCount { person: string; layer: Layer; count: number }
+export interface MemberOverview {
+  mode: string; workspace: string; person: string; readable: string[]; generatedAt: number;
+  total: number; layers: { team: number; mine: number; others: number }; recent30: number;
+  byKind: Record<string, number>; byOrigin: Record<string, number>;
+  byPerson: MemberPersonCount[]; trend: DayCount[];
+  topRecalled: MemberMemorySummary[]; expiring: MemberMemorySummary[]; recent: MemberMemorySummary[];
+}

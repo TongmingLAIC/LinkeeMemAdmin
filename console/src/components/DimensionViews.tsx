@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { Alert, App, Button, Collapse, Descriptions, Empty, Input, InputNumber, Segmented, Space, Statistic, Switch, Table, Tag, Typography } from "antd";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Alert, App, Button, Collapse, Descriptions, Empty, Input, InputNumber, Modal, Segmented, Select, Space, Statistic, Switch, Table, Tag, Typography } from "antd";
 import { ApiError, send } from "../api/client";
-import { deviceTypeLabel, type DbView, type DeviceItem, type DevicesView, type DreamView, type EvolutionView, type GraphEdge, type GraphNode, type GraphView, type KbView, type ShortcutsView, type SkillsView } from "../api/types";
+import { deviceTypeLabel, type DbView, type DeviceItem, type DevicesView, type DreamView, type EvolutionView, type GraphEdge, type GraphNode, type GraphView, type KbView, type MaterialItem, type MaterialsView, type RequestTraceItem, type RequestTraceView, type ShortcutsView, type SkillsView } from "../api/types";
 import { textWidth, typeColors } from "./graphLayout";
 import { WholeGraphCard } from "./WholeGraph";
 import { errorText, formatTime, LoadError, Mono, relativeTime, useAdmin, useSession } from "./common";
 
-const SECTIONS = [["devices", "接入设备"], ["kb", "知识库"], ["db", "数据表"], ["graph", "图谱"], ["shortcuts", "常用语与沉淀"], ["skills", "技能"]];
+const SECTIONS = [["devices", "接入设备"], ["kb", "知识库"], ["db", "数据表"], ["graph", "图谱"], ["shortcuts", "常用语与沉淀"], ["skills", "技能"], ["materials", "来源资料"], ["requests", "请求追踪"]];
 const PROVIDERS: Record<string, string> = { keyword: "关键词", chroma: "向量（Chroma）", lancedb: "向量（LanceDB）" };
 const FILE_KINDS: Record<string, string> = { docs: "资料", chunks: "分块", triplets: "三元组", tables: "数据", images: "图片" };
 type GraphAround = NonNullable<GraphView["around"]>;
@@ -39,6 +39,8 @@ export function DimensionViews({ base }: { base: string }) {
     {section === "graph" ? <GraphSection base={base} /> : null}
     {section === "shortcuts" ? <ShortcutsSection base={base} /> : null}
     {section === "skills" ? <SkillsSection base={base} /> : null}
+    {section === "materials" ? <MaterialsSection base={base} /> : null}
+    {section === "requests" ? <RequestsSection base={base} /> : null}
   </div>;
 }
 
@@ -366,5 +368,126 @@ function SkillsSection({ base }: { base: string }) {
         { title: "版本", dataIndex: "version", width: 90 },
       ]} /> : null}
     {data ? <Typography.Paragraph type="secondary" style={{ margin: "4px 16px 12px" }}>库里的技能会覆盖同名的内置技能。</Typography.Paragraph> : null}
+  </>;
+}
+
+const MATERIAL_STATUS: Record<string, { label: string; color: string }> = {
+  pending: { label: "排队中", color: "default" }, running: { label: "处理中", color: "processing" },
+  done: { label: "已处理", color: "success" }, failed: { label: "处理失败", color: "error" },
+  withdrawn: { label: "已撤回", color: "default" },
+};
+
+/** 交给后台沉淀的资料：是什么、处理到哪一步、抽出了几条记忆；可以撤回（默认归档抽出的记忆，彻底删除时一并删掉）。 */
+function MaterialsSection({ base }: { base: string }) {
+  const { message } = App.useApp();
+  const client = useQueryClient(), account = useSession()?.user.username;
+  const view = useAdmin<MaterialsView>(`materials-${base}`, `${base}/materials`, { retry: false });
+  const [confirming, setConfirming] = useState<MaterialItem>();
+  const [hard, setHard] = useState(false);
+  const withdraw = useMutation({
+    mutationFn: (item: MaterialItem) => send<{ memories: number; hard: boolean }>("POST", `${base}/materials/${encodeURIComponent(item.id)}/withdraw`, { hard }),
+    onSuccess: result => {
+      message.success(result.hard ? `已撤回并彻底删除它抽出的 ${result.memories} 条记忆` : `已撤回，归档了它抽出的 ${result.memories} 条记忆`);
+      setConfirming(undefined);
+      void client.invalidateQueries({ queryKey: [account] });
+    },
+    onError: cause => message.error(errorText(cause, "撤回失败")),
+  });
+  const items = view.data?.items ?? [];
+  return <>
+    <Problem error={view.error} onRetry={() => void view.refetch()} />
+    {view.data && <Table<MaterialItem> rowKey="id" size="small" loading={view.isLoading} dataSource={items}
+      pagination={items.length > 20 ? { pageSize: 20, hideOnSinglePage: true } : false}
+      locale={{ emptyText: <Empty description="还没有交给后台沉淀的资料" /> }}
+      columns={[
+        { title: "资料", key: "label", render: (_, row) => <div className="cell-title"><strong>{row.label || row.id}</strong>
+          <span><Mono>{row.tool || "—"}</Mono> · {row.chars} 字 · {row.id}</span></div> },
+        { title: "状态", dataIndex: "status", width: 100, render: (status: string) => { const tag = MATERIAL_STATUS[status];
+          return <Tag color={tag?.color ?? "default"} bordered={false}>{tag?.label ?? (status || "—")}</Tag>; } },
+        { title: "抽出的记忆", key: "memories", width: 120, render: (_, row) => row.memories === row.memoriesTotal ? row.memoriesTotal : `${row.memories} / ${row.memoriesTotal}` },
+        { title: "交给后台", dataIndex: "createdAt", width: 120, render: (value: number) => <span title={formatTime(value)}>{relativeTime(value)}</span> },
+        { title: "", key: "actions", width: 100, render: (_, row) => row.status === "withdrawn"
+          ? <Typography.Text type="secondary">已撤回</Typography.Text>
+          : <Button type="link" danger size="small" onClick={() => { setConfirming(row); setHard(false); }}>撤回</Button> },
+      ]} />}
+    <Modal title="撤回这份资料" open={!!confirming} onCancel={() => setConfirming(undefined)} okText={hard ? "撤回并彻底删除" : "撤回"}
+      okButtonProps={{ danger: true }} cancelText="取消" confirmLoading={withdraw.isPending}
+      onOk={() => confirming && withdraw.mutate(confirming)} destroyOnHidden>
+      {confirming && <>
+        <Typography.Paragraph>撤回后，这份资料不再参与后台沉淀，它抽出的记忆{hard ? "会被彻底删除（包括已经归档的）" : "会被归档，召回不再返回，之后可以在记忆里恢复"}。</Typography.Paragraph>
+        <Space>
+          <Switch checked={hard} onChange={setHard} checkedChildren="彻底删除" unCheckedChildren="只归档" />
+          <Typography.Text type="secondary">{confirming.label || confirming.id} · 抽出 {confirming.memoriesTotal} 条</Typography.Text>
+        </Space>
+      </>}
+    </Modal>
+  </>;
+}
+
+const TRACE_STATUS: Record<string, { label: string; color: string }> = {
+  ok: { label: "成功", color: "success" }, error: { label: "失败", color: "error" },
+};
+
+/** 记忆服务记下的工具调用追踪：每次调用做了什么、花了多久。按工具、调用人、状态、耗时筛。 */
+function RequestsSection({ base }: { base: string }) {
+  const [filters, setFilters] = useState({ tool: "", caller: "", status: "", min_ms: "", sort: "", page: 1 });
+  const [openId, setOpenId] = useState<string>();
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) if (value !== "" && value !== 0 && value !== 1) params.set(key, String(value));
+  if (filters.page > 1) params.set("page", String(filters.page));
+  const view = useAdmin<RequestTraceView>(`view-requests-${base}`, `${base}/view/requests?${params}`, { retry: false });
+  const detail = useAdmin<RequestTraceView>("view-requests-detail", `${base}/view/requests?trace_id=${encodeURIComponent(openId ?? "")}`, { enabled: !!openId, retry: false });
+  const data = view.data;
+  const items = data?.items ?? [];
+  const patch = (part: Partial<typeof filters>) => setFilters(current => ({ ...current, page: 1, ...part }));
+  return <>
+    <Problem error={view.error} onRetry={() => void view.refetch()} />
+    {data && !data.enabled ? <Alert type="info" showIcon message="记忆服务没有开启请求追踪，这里暂时没有记录" style={{ margin: "0 16px 12px" }} /> : null}
+    <div className="panel-toolbar">
+      <Input.Search size="small" allowClear placeholder="工具名，如 memory_recall" style={{ width: 200 }} onSearch={value => patch({ tool: value.trim() })} />
+      <Input size="small" allowClear placeholder="调用人" style={{ width: 130 }} onChange={event => patch({ caller: event.target.value.trim() })} />
+      <Select size="small" allowClear value={filters.status || undefined} placeholder="全部状态" style={{ width: 100 }}
+        onChange={status => patch({ status: status ?? "" })} options={[{ value: "ok", label: "成功" }, { value: "error", label: "失败" }]} />
+      <InputNumber size="small" min={0} placeholder="最慢多少 ms" style={{ width: 130 }} onChange={value => patch({ min_ms: value ? String(value) : "" })} />
+      <Select size="small" allowClear value={filters.sort || undefined} placeholder="按时间" style={{ width: 110 }}
+        onChange={sort => patch({ sort: sort ?? "" })} options={[{ value: "duration", label: "按耗时" }]} />
+      <span className="spacer" />
+      <Typography.Text type="secondary">共 {data?.total ?? 0} 条</Typography.Text>
+    </div>
+    <Table<RequestTraceItem> rowKey="trace_id" size="small" loading={view.isLoading} dataSource={items}
+      pagination={data && data.total > data.limit ? { current: data.page, pageSize: data.limit, total: data.total, showSizeChanger: false,
+        onChange: page => setFilters(current => ({ ...current, page })) } : false}
+      onRow={row => ({ onClick: () => setOpenId(row.trace_id) })}
+      rowClassName="clickable-row"
+      locale={{ emptyText: <Empty description="没有符合条件的请求记录" /> }}
+      columns={[
+        { title: "时间", dataIndex: "started_at", width: 170, render: (value: string) => value ? formatTime(Date.parse(value) / 1000) : "—" },
+        { title: "工具", dataIndex: "tool", render: (tool: string) => <Mono>{tool}</Mono> },
+        { title: "调用人", key: "caller", width: 180, render: (_, row) => <Space size={4}><Mono>{row.caller || "—"}</Mono>{row.person && row.person !== row.caller ? <Mono>{row.person}</Mono> : null}</Space> },
+        { title: "状态", dataIndex: "status", width: 80, render: (status: string) => { const tag = TRACE_STATUS[status];
+          return <Tag color={tag?.color ?? "default"} bordered={false}>{tag?.label ?? (status || "—")}</Tag>; } },
+        { title: "耗时", dataIndex: "duration_ms", width: 100, align: "right", render: (value: number) => value === undefined || value === null ? "—" : `${Math.round(value)} ms` },
+      ]} />
+    <Modal title="请求详情" open={!!openId} onCancel={() => setOpenId(undefined)} footer={null} width={720} destroyOnHidden>
+      {detail.error ? <Alert type="error" showIcon message={errorText(detail.error, "读取失败")} /> : detail.data?.request ? <>
+        <Descriptions size="small" column={2} bordered>
+          <Descriptions.Item label="工具"><Mono>{detail.data.request.tool}</Mono></Descriptions.Item>
+          <Descriptions.Item label="状态">{detail.data.request.status}</Descriptions.Item>
+          <Descriptions.Item label="调用人">{detail.data.request.caller || "—"}</Descriptions.Item>
+          <Descriptions.Item label="成员">{detail.data.request.person || "—"}</Descriptions.Item>
+          <Descriptions.Item label="开始">{formatTime(Date.parse(detail.data.request.started_at) / 1000)}</Descriptions.Item>
+          <Descriptions.Item label="耗时">{Math.round(Number(detail.data.request.duration_ms) || 0)} ms</Descriptions.Item>
+          <Descriptions.Item label="追踪编号" span={2}><Mono>{detail.data.request.trace_id}</Mono></Descriptions.Item>
+        </Descriptions>
+        {detail.data.spans?.length ? <Table<Record<string, unknown>> rowKey={(_, index) => String(index)} size="small" style={{ marginTop: 12 }}
+          dataSource={detail.data.spans} pagination={false}
+          columns={[
+            { title: "阶段", dataIndex: "name", render: (name: unknown) => <Mono>{String(name ?? "—")}</Mono> },
+            { title: "类型", dataIndex: "kind", width: 100 },
+            { title: "偏移", dataIndex: "offset_ms", width: 90, render: (value: unknown) => `${Math.round(Number(value) || 0)} ms` },
+            { title: "耗时", dataIndex: "duration_ms", width: 90, render: (value: unknown) => `${Math.round(Number(value) || 0)} ms` },
+          ]} /> : null}
+      </> : <Empty description={detail.isLoading ? "加载中…" : "没有找到这条追踪记录"} />}
+    </Modal>
   </>;
 }

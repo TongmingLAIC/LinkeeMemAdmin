@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { App, Button, Empty, Form, Input, Modal, Table } from "antd";
+import { Alert, App, Button, Empty, Form, Input, Modal, Table } from "antd";
 import { Plus } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { send } from "../api/client";
-import type { WorkspaceSummary } from "../api/types";
+import type { LibrariesView, WorkspaceSummary } from "../api/types";
 import { errorText, formatTime, LoadError, Page, PageHeader, relativeTime, useAdmin, useSession } from "../components/common";
 
 interface CreateValues { name: string; title?: string }
@@ -15,6 +15,9 @@ export function WorkspacesPage() {
   const [params, setParams] = useSearchParams();
   const client = useQueryClient(), account = useSession()?.user.username;
   const workspaces = useAdmin<{ items: WorkspaceSummary[] }>("workspaces", "/api/workspaces");
+  // 记忆服务上已经有、平台还没登记成团队的库。读不到（版本较旧或没连上）就不提示。
+  const libraries = useAdmin<LibrariesView>("libraries", "/api/libraries", { retry: false });
+  const unregistered = libraries.data?.unregistered ?? [];
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(params.get("create") === "1");
   const [form] = Form.useForm<CreateValues>();
@@ -38,6 +41,9 @@ export function WorkspacesPage() {
     <PageHeader title="团队" description="团队标识就是记忆服务里的库名，创建后不能修改。成员默认能看团队记忆和自己的个人记忆。"
       extra={<Button type="primary" className="gradient-button" icon={<Plus size={15} />} onClick={() => setCreating(true)}>新建团队</Button>} />
     <LoadError error={workspaces.error} onRetry={() => void workspaces.refetch()} />
+    {unregistered.length > 0 && <Alert type="info" showIcon style={{ marginBottom: 12 }}
+      message={`记忆服务上还有 ${unregistered.length} 个未登记的库`}
+      description={<span>这些库在记忆服务里已经存在，但平台还没有把它们登记成团队，所以成员、令牌和权限管不到：{unregistered.map(name => <code key={name} className="mono" style={{ marginRight: 8 }}>{name}</code>)}。需要的话用「新建团队」填同样的标识来接管。</span>} />}
     <div className="panel">
       <div className="panel-toolbar">
         <Input.Search allowClear placeholder="搜索团队名称或标识" style={{ width: 260 }} onChange={event => setSearch(event.target.value)} />

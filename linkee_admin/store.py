@@ -57,6 +57,11 @@ class Store:
               created_at INTEGER NOT NULL,
               UNIQUE(workspace, person)
             );
+            CREATE TABLE IF NOT EXISTS member_sessions (
+              token TEXT PRIMARY KEY,
+              member_id INTEGER NOT NULL,
+              expires_at INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS clients (
               id INTEGER PRIMARY KEY,
               member_id INTEGER NOT NULL,
@@ -113,6 +118,7 @@ class Store:
                 "device_name": "TEXT NOT NULL DEFAULT ''",
             },
         )
+        self._add_columns("members", {"password_hash": "TEXT NOT NULL DEFAULT ''"})
         self._db.commit()
 
     def _add_columns(self, table: str, columns: dict[str, str]) -> None:
@@ -219,13 +225,85 @@ class Store:
         return [
             dict(row)
             for row in self._all(
-                "SELECT id, person, display_name, role, created_at FROM members WHERE workspace = ? ORDER BY person",
+                """
+                SELECT id, person, display_name, role, created_at,
+                       CASE WHEN password_hash <> '' THEN 1 ELSE 0 END AS has_password
+                FROM members WHERE workspace = ? ORDER BY person
+                """,
                 (workspace,),
             )
         ]
 
+    def set_member_password(self, member_id: int, password: str) -> None:
+        """给成员设置或重置控制台登录密码。成员没有密码就不能登录成员视图。改密码后旧会话立即失效。"""
+        _password(password)
+        with self._lock:
+            cursor = self._db.execute(
+                "UPDATE members SET password_hash = ? WHERE id = ?",
+                (hash_password(password), member_id),
+            )
+            if cursor.rowcount == 1:
+                self._db.execute("DELETE FROM member_sessions WHERE member_id = ?", (member_id,))
+            self._db.commit()
+        if cursor.rowcount != 1:
+            raise ValueError("成员不存在")
+
+    def clear_member_sessions(self, member_id: int) -> int:
+        """清掉一个成员的全部控制台登录会话，返回清了几条。改角色时用。"""
+        with self._lock:
+            cursor = self._db.execute("DELETE FROM member_sessions WHERE member_id = ?", (member_id,))
+            self._db.commit()
+        return cursor.rowcount
+
+    def member_login(self, workspace: str, person: str, password: str) -> dict[str, Any] | None:
+        row = self._one(
+            "SELECT * FROM members WHERE workspace = ? AND person = ?",
+            (workspace.strip(), person.strip()),
+        )
+        if not row or not row["password_hash"] or not verify_password(password, row["password_hash"]):
+            return None
+        token = secrets.token_urlsafe(32)
+        expires = int(time.time()) + 12 * 3600
+        with self._lock:
+            # 顺手清掉过期会话，免得表越积越多。
+            self._db.execute("DELETE FROM member_sessions WHERE expires_at < ?", (int(time.time()),))
+            self._db.execute(
+                "INSERT INTO member_sessions (token, member_id, expires_at) VALUES (?, ?, ?)",
+                (token, row["id"], expires),
+            )
+            self._db.commit()
+        return {"token": token, "member": dict(row)}
+
+    def member_session(self, token: str) -> dict[str, Any] | None:
+        if not token:
+            return None
+        row = self._one(
+            """
+            SELECT members.id, members.workspace, members.person, members.display_name, members.role,
+                   member_sessions.expires_at
+            FROM member_sessions JOIN members ON members.id = member_sessions.member_id
+            WHERE member_sessions.token = ?
+            """,
+            (token,),
+        )
+        if not row or int(row["expires_at"]) < time.time():
+            return None
+        return {key: row[key] for key in ("id", "workspace", "person", "display_name", "role")}
+
+    def member_logout(self, token: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM member_sessions WHERE token = ?", (token,))
+            self._db.commit()
+
     def member(self, member_id: int) -> dict[str, Any] | None:
-        row = self._one("SELECT * FROM members WHERE id = ?", (member_id,))
+        row = self._one(
+            """
+            SELECT id, workspace, person, display_name, role, created_at,
+                   CASE WHEN password_hash <> '' THEN 1 ELSE 0 END AS has_password
+            FROM members WHERE id = ?
+            """,
+            (member_id,),
+        )
         return dict(row) if row else None
 
     def add_client(
@@ -375,6 +453,7 @@ class Store:
     def delete_member(self, member_id: int) -> None:
         with self._lock:
             self._db.execute("DELETE FROM clients WHERE member_id = ?", (member_id,))
+            self._db.execute("DELETE FROM member_sessions WHERE member_id = ?", (member_id,))
             cursor = self._db.execute("DELETE FROM members WHERE id = ?", (member_id,))
             self._db.commit()
         if cursor.rowcount != 1:

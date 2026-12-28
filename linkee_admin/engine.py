@@ -68,6 +68,47 @@ class EngineClient:
     def reject_experience(self, workspace: str, item_id: str) -> None:
         self._send("POST", "/admin/experiences/reject", {"workspace": workspace, "id": item_id})
 
+    def team_proposals(self, workspace: str, state: str = "pending") -> list[dict[str, Any]]:
+        """团队记忆候选与成员标记。state 取 pending、approved、rejected、flagged 或 all。"""
+        payload = self._send("GET", f"/admin/team-proposals?{urlencode({'workspace': workspace, 'state': state})}")
+        items = payload.get("items")
+        return items if isinstance(items, list) else []
+
+    def approve_proposal(
+        self, workspace: str, item_id: str, *, supersedes: str = "", valid_from: str = "", valid_to: str = ""
+    ) -> dict[str, Any]:
+        """通过一条团队记忆候选。有冲突时必须给出 supersedes 替换哪条旧记忆。"""
+        return self._send(
+            "POST",
+            "/admin/team-proposals/approve",
+            {"workspace": workspace, "id": item_id, "supersedes": supersedes, "validFrom": valid_from, "validTo": valid_to},
+        )
+
+    def reject_proposal(self, workspace: str, item_id: str, reason: str = "") -> dict[str, Any]:
+        return self._send("POST", "/admin/team-proposals/reject", {"workspace": workspace, "id": item_id, "reason": reason})
+
+    def resolve_flag(self, workspace: str, item_id: str, action: str) -> dict[str, Any]:
+        """裁决成员对团队记忆的质疑：keep 保留并清掉标记，archive 归档。"""
+        return self._send("POST", "/admin/team-proposals/resolve-flag", {"workspace": workspace, "id": item_id, "action": action})
+
+    def materials(self, workspace: str, limit: int = 200) -> list[dict[str, Any]]:
+        """交给后台沉淀的资料：是什么、处理到哪一步、抽出了几条记忆。"""
+        payload = self._send("GET", f"/admin/materials?{urlencode({'workspace': workspace, 'limit': str(int(limit))})}")
+        items = payload.get("items")
+        return items if isinstance(items, list) else []
+
+    def withdraw_material(self, workspace: str, material_id: str, *, hard: bool = False) -> dict[str, Any]:
+        """撤回一份资料。默认归档它抽出的记忆，hard 为真时彻底删除。"""
+        return self._send(
+            "POST",
+            "/admin/materials/withdraw",
+            {"workspace": workspace, "id": material_id, "hard": bool(hard)},
+        )
+
+    def libraries(self) -> dict[str, Any]:
+        """记忆服务数据目录下已有的库，用来发现平台还没登记的库。"""
+        return self._send("GET", "/admin/libraries")
+
     def memories(
         self,
         workspace: str,
@@ -109,12 +150,18 @@ class EngineClient:
         return items if isinstance(items, list) else []
 
     def view(self, workspace: str, dimension: str, **filters: str) -> dict[str, Any]:
-        """只读汇总接口。dimension 是 /admin 下的一个名字：overview、devices、shortcuts、kb、db、graph、skills、evolution、dream。"""
+        """只读汇总接口。dimension 是 /admin 下的一个名字：overview、devices、shortcuts、kb、db、graph、skills、evolution、dream、requests。"""
         params = {"workspace": workspace, **{key: value for key, value in filters.items() if value}}
         return self._send("GET", f"/admin/{quote(dimension)}?{urlencode(params)}")
 
     def set_dream(self, updates: dict[str, Any]) -> dict[str, Any]:
         return self._send("POST", "/admin/dream", updates)
+
+    def member_view(self, token: str, dimension: str, **params: str) -> dict[str, Any]:
+        """成员视图的只读接口：用给这个成员签的短时令牌调记忆服务的 /member/*，按令牌身份过滤。"""
+        query = urlencode({key: value for key, value in params.items() if value not in ("", None)})
+        path = f"/member/{quote(dimension)}" + (f"?{query}" if query else "")
+        return self._send_as("GET", path, token)
 
     def memory(self, workspace: str, item_id: str) -> dict[str, Any]:
         return self._send("GET", f"/admin/memory?workspace={quote(workspace)}&id={quote(item_id)}")
@@ -181,12 +228,17 @@ class EngineClient:
     def _send(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         if not self.base_url or not self.admin_token:
             raise EngineError("还没有填写记忆服务地址和管理令牌")
+        return self._send_as(method, path, self.admin_token, payload)
+
+    def _send_as(self, method: str, path: str, token: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        if not self.base_url:
+            raise EngineError("还没有填写记忆服务地址")
         data = None if payload is None else json.dumps(payload).encode("utf-8")
         request = Request(
             self.base_url + path,
             data=data,
             method=method,
-            headers={"Authorization": f"Bearer {self.admin_token}", "Content-Type": "application/json"},
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         )
         try:
             with _open_url(request, timeout=5) as response:

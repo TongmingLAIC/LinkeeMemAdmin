@@ -1,22 +1,25 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Form, Input, Skeleton } from "antd";
-import { ArrowRight, Lock, User } from "lucide-react";
+import { Alert, Button, Form, Input, Segmented, Skeleton } from "antd";
+import { ArrowRight, Lock, User, Users } from "lucide-react";
 import { motion } from "motion/react";
-import { needsSetup, signIn, takeSignOutNotice } from "../api/client";
+import { needsSetup, signIn, signInMember, takeSignOutNotice } from "../api/client";
 import { errorText } from "../components/common";
 import { Brand } from "../layout/AppLayout";
 
 const flow = ["管理平台签发令牌", "记忆服务校验", "智能体按人按团队读写"];
 
 interface Values { username: string; password: string; confirm?: string }
+interface MemberValues { workspace: string; person: string; password: string }
+type Mode = "operator" | "member";
 
 export function LoginPage() {
+  const [mode, setMode] = useState<Mode>("operator");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [notice] = useState(() => takeSignOutNotice());
   const status = useQuery({ queryKey: ["setup-status"], queryFn: needsSetup, retry: false });
-  const setup = status.data === true;
+  const setup = status.data === true && mode === "operator";
 
   async function submit(values: Values) {
     setBusy(true); setError(undefined);
@@ -24,6 +27,15 @@ export function LoginPage() {
     catch (cause) { setError(errorText(cause, "登录失败")); }
     finally { setBusy(false); }
   }
+
+  async function submitMember(values: MemberValues) {
+    setBusy(true); setError(undefined);
+    try { await signInMember(values.workspace.trim(), values.person.trim(), values.password); }
+    catch (cause) { setError(errorText(cause, "登录失败")); }
+    finally { setBusy(false); }
+  }
+
+  const switchMode = (next: Mode) => { setMode(next); setError(undefined); };
 
   return <div className="login">
     <section className="login-hero">
@@ -43,25 +55,42 @@ export function LoginPage() {
     <section className="login-form">
       <motion.div className="login-form-inner" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }}>
         {status.isLoading ? <Skeleton active /> : <>
-          <h2>{setup ? "创建管理员" : "登录管理平台"}</h2>
-          <p className="hint">{setup ? "第一次打开，先创建平台账号。这个账号只用来管理，不会写进记忆。" : "使用平台管理员账号登录"}</p>
+          <Segmented block className="login-mode" value={mode} onChange={value => switchMode(value as Mode)}
+            options={[{ value: "operator", label: "管理员登录" }, { value: "member", label: "成员登录" }]} />
+          <h2>{setup ? "创建管理员" : mode === "member" ? "查看我的记忆" : "登录管理平台"}</h2>
+          <p className="hint">{setup ? "第一次打开，先创建平台账号。这个账号只用来管理，不会写进记忆。"
+            : mode === "member" ? "用团队标识、人员标识和管理员设置的登录密码进入，只能看到自己可见的记忆。"
+              : "使用平台管理员账号登录"}</p>
           {status.error && <Alert type="error" showIcon message="连不上管理平台，请确认它已经启动" style={{ marginBottom: 16 }} />}
           {notice && !error && <Alert type="info" showIcon message={notice} style={{ marginBottom: 16 }} />}
           {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
-          <Form<Values> layout="vertical" requiredMark={false} onFinish={submit} size="large" key={setup ? "setup" : "login"}>
-            <Form.Item name="username" label="用户名" rules={[{ required: true, message: "请输入用户名" },
-              ...(setup ? [{ pattern: /^[A-Za-z0-9_.-]{3,}$/, message: "用 3 位以上字母、数字、点、下划线或减号" }] : [])]}>
-              <Input prefix={<User size={16} color="#94A3B8" />} autoComplete="username" placeholder="admin" />
-            </Form.Item>
-            <Form.Item name="password" label="密码" rules={[{ required: true, message: "请输入密码" }, ...(setup ? [{ min: 8, message: "密码至少 8 位" }] : [])]}>
-              <Input.Password prefix={<Lock size={16} color="#94A3B8" />} autoComplete={setup ? "new-password" : "current-password"} />
-            </Form.Item>
-            {setup && <Form.Item name="confirm" label="确认密码" dependencies={["password"]} rules={[{ required: true, message: "请再输入一次密码" },
-              ({ getFieldValue }) => ({ validator: (_, value) => !value || value === getFieldValue("password") ? Promise.resolve() : Promise.reject(new Error("两次输入的密码不一致")) })]}>
-              <Input.Password prefix={<Lock size={16} color="#94A3B8" />} autoComplete="new-password" />
-            </Form.Item>}
-            <Button type="primary" htmlType="submit" loading={busy} block className="gradient-button">{setup ? "创建并进入" : "登录"}</Button>
-          </Form>
+          {mode === "operator"
+            ? <Form<Values> layout="vertical" requiredMark={false} onFinish={submit} size="large" key={setup ? "setup" : "login"}>
+              <Form.Item name="username" label="用户名" rules={[{ required: true, message: "请输入用户名" },
+                ...(setup ? [{ pattern: /^[A-Za-z0-9_.-]{3,}$/, message: "用 3 位以上字母、数字、点、下划线或减号" }] : [])]}>
+                <Input prefix={<User size={16} color="#94A3B8" />} autoComplete="username" placeholder="admin" />
+              </Form.Item>
+              <Form.Item name="password" label="密码" rules={[{ required: true, message: "请输入密码" }, ...(setup ? [{ min: 8, message: "密码至少 8 位" }] : [])]}>
+                <Input.Password prefix={<Lock size={16} color="#94A3B8" />} autoComplete={setup ? "new-password" : "current-password"} />
+              </Form.Item>
+              {setup && <Form.Item name="confirm" label="确认密码" dependencies={["password"]} rules={[{ required: true, message: "请再输入一次密码" },
+                ({ getFieldValue }) => ({ validator: (_, value) => !value || value === getFieldValue("password") ? Promise.resolve() : Promise.reject(new Error("两次输入的密码不一致")) })]}>
+                <Input.Password prefix={<Lock size={16} color="#94A3B8" />} autoComplete="new-password" />
+              </Form.Item>}
+              <Button type="primary" htmlType="submit" loading={busy} block className="gradient-button">{setup ? "创建并进入" : "登录"}</Button>
+            </Form>
+            : <Form<MemberValues> layout="vertical" requiredMark={false} onFinish={submitMember} size="large" key="member">
+              <Form.Item name="workspace" label="团队标识" rules={[{ required: true, whitespace: true, message: "请输入团队标识" }]}>
+                <Input prefix={<Users size={16} color="#94A3B8" />} autoComplete="organization" placeholder="alpha" />
+              </Form.Item>
+              <Form.Item name="person" label="人员标识" rules={[{ required: true, whitespace: true, message: "请输入人员标识" }]}>
+                <Input prefix={<User size={16} color="#94A3B8" />} autoComplete="username" placeholder="zhangsan" />
+              </Form.Item>
+              <Form.Item name="password" label="登录密码" rules={[{ required: true, message: "请输入登录密码" }]}>
+                <Input.Password prefix={<Lock size={16} color="#94A3B8" />} autoComplete="current-password" />
+              </Form.Item>
+              <Button type="primary" htmlType="submit" loading={busy} block className="gradient-button">进入我的记忆</Button>
+            </Form>}
         </>}
       </motion.div>
     </section>
