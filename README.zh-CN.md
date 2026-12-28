@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="#overview">是什么</a> · <a href="#architecture">架构</a> · <a href="#features">能做什么</a> · <a href="#quick-start">快速开始</a> · <a href="#connect">连接记忆服务</a> · <a href="#workflow">使用流程</a> · <a href="#configuration">运行配置</a> · <a href="#data">数据与安全</a> · <a href="#development">开发与测试</a> · <a href="#faq">常见问题</a> · <a href="#contributing">参与项目</a> · <a href="#contributors">贡献者</a> · <a href="#licensing">许可与商业授权</a> · <a href="#acknowledgements">致谢</a> · <a href="#about">关于我们</a>
+  <a href="#overview">是什么</a> · <a href="#architecture">架构</a> · <a href="#features">能做什么</a> · <a href="#quick-start">快速开始</a> · <a href="docs/快速上手.md">快速上手</a> · <a href="#connect">连接记忆服务</a> · <a href="#workflow">使用流程</a> · <a href="#configuration">运行配置</a> · <a href="#data">数据与安全</a> · <a href="#development">开发与测试</a> · <a href="#faq">常见问题</a> · <a href="#contributing">参与项目</a> · <a href="#contributors">贡献者</a> · <a href="#licensing">许可与商业授权</a> · <a href="#acknowledgements">致谢</a> · <a href="#about">关于我们</a>
 </p>
 
 <a id="overview"></a>
@@ -89,6 +89,8 @@
 <a id="quick-start"></a>
 
 ## 快速开始
+
+> 第一次接触、想把两个项目一起跑起来给团队用？看 [docs/快速上手.md](docs/快速上手.md)：从启动 LinkeeMem、配置连接、建团队、给成员分配账号和令牌，到日常管理在哪里操作，一步步写全了。下面是简版。
 
 需要 Python 3.11 或更高版本（仓库里的 `.python-version` 指定 3.12），推荐用 [uv](https://docs.astral.sh/uv/) 管理。构建控制台需要 Node.js 和 npm，Vite 7 要求 Node.js 20.19 或 22.12 及以上版本。
 

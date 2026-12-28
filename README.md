@@ -90,6 +90,8 @@ The console interface is currently available in Chinese only. Memory management,
 
 ## Quick start
 
+> New here and want to run both projects for a team? See [docs/快速上手.md](docs/快速上手.md) (in Chinese): starting LinkeeMem, configuring the connection, creating a team, assigning member accounts and tokens, and where to do day-to-day management, step by step. The short version is below.
+
 Python 3.11 or later is required (`.python-version` in the repository names 3.12); [uv](https://docs.astral.sh/uv/) is the recommended manager. Building the console needs Node.js and npm: Vite 7 requires Node.js 20.19 or 22.12 and later.
 
 ```bash
