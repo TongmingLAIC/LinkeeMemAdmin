@@ -201,7 +201,7 @@ export interface DbTable { name: string; columns: DbColumn[]; rows: number | nul
 export interface DbView { workspace: string; available: boolean; reason: string; tableCount: number; tables: DbTable[] }
 
 export interface GraphNode { id: string; label: string; type: string; props: Record<string, string> }
-export interface GraphEdge { source: string; target: string; relation: string; weight: number; direction: "in" | "out"; memoryId?: string }
+export interface GraphEdge { source: string; target: string; relation: string; weight: number; direction: "in" | "out"; memoryId?: string; extracted?: boolean; graphSource?: string; quoteLocator?: string }
 /** 一份文档的分块和正文，编辑文档前先取。 */
 export interface KbDocumentDetail {
   workspace: string; source: string; text: string; layer: string; person: string; project: string; updatedAt: number;

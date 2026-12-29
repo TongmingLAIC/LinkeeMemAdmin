@@ -468,6 +468,7 @@ function DbTableRows({ base, table, columns }: { base: string; table: string; co
     const [adding, setAdding] = useState<{ subject: string; relation: string; object: string }>();
     const [merging, setMerging] = useState<{ source: string; target: string }>();
     const [busy, setBusy] = useState(false);
+    const [origin, setOrigin] = useState<"all" | "extracted" | "manual">("all");
   const search = new URLSearchParams();
   if (query.q) search.set("q", query.q);
   if (query.entity) search.set("entity", query.entity);
@@ -580,6 +581,8 @@ function DbTableRows({ base, table, columns }: { base: string; table: string; co
       {data.around ? <div className="graph-pane">
         <Space style={{ margin: "0 16px" }}>
           <Typography.Title level={5} style={{ margin: 0 }}>{data.around.center.label} 的邻居 <Typography.Text type="secondary">{data.around.edges.length} 条关系</Typography.Text></Typography.Title>
+          <Segmented size="small" value={origin} onChange={value => setOrigin(value as typeof origin)}
+            options={[{ value: "all", label: "全部" }, { value: "extracted", label: "抽取" }, { value: "manual", label: "手工" }]} />
           <Popconfirm title={`删除实体 ${data.around.center.label} 的全部关系？`} okText="删除" cancelText="取消" okButtonProps={{ danger: true }}
             onConfirm={() => void deleteEntity(data.around!.center.id)}>
             <Button size="small" danger>删除实体</Button>
@@ -587,11 +590,14 @@ function DbTableRows({ base, table, columns }: { base: string; table: string; co
         </Space>
         <NeighborGraph around={data.around} />
         <Table<GraphEdge> rowKey={(_, index) => String(index)} size="small" pagination={false}
-          dataSource={data.around.edges}
+          dataSource={data.around.edges.filter(edge => origin === "all" || (origin === "extracted" ? edge.extracted : !edge.extracted))}
           columns={[
             { title: "方向", dataIndex: "direction", width: 90, render: (direction: string) => direction === "out" ? "指出去" : "指进来" },
             { title: "关系", dataIndex: "relation", width: 160 },
             { title: "对方", render: (_, edge) => edge.source === data.around!.center.id ? edge.target : edge.source },
+            { title: "来源", key: "origin", width: 200, render: (_, edge) => edge.extracted
+              ? <Space size={4}><Tag color="blue" bordered={false}>抽取</Tag><Typography.Text type="secondary">{edge.graphSource || "资料"}</Typography.Text></Space>
+              : <Tag bordered={false}>手工</Tag> },
             { title: "权重", dataIndex: "weight", width: 80 },
             { title: "操作", key: "actions", width: 80, render: (_, edge) => edge.memoryId
               ? <Popconfirm title="删除这条关系？" okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => void deleteTriple(edge.memoryId!)}>
