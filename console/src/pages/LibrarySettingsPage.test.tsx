@@ -67,6 +67,22 @@ describe("库设置与记忆管理", () => {
     await waitFor(() => expect(mocks.send).toHaveBeenCalledWith("POST", base + "/settings", { settings: { "graph.extract": true } }));
   });
 
+  it("保存图谱抽取参数和关系白名单", async () => {
+    mocks.api.mockResolvedValue({ settings: {
+      "recall.layer_quota": 0.5, "graph.extract": true, "graph.extract.minConfidence": 0.6,
+      "graph.extract.maxPerSegment": 5, "graph.relations": [],
+    } });
+    mocks.send.mockResolvedValue({ settings: {
+      "recall.layer_quota": 0.5, "graph.extract": true, "graph.extract.minConfidence": 0.6,
+      "graph.extract.maxPerSegment": 5, "graph.relations": ["依赖", "负责"],
+    }, ignored: [] });
+    show(<LibrarySettingsPage base={base} />);
+    const relations = await screen.findByLabelText("关系白名单");
+    fireEvent.change(relations, { target: { value: "依赖，负责、依赖" } });
+    fireEvent.click(screen.getByText("保存关系词表"));
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledWith("POST", base + "/settings", { settings: { "graph.relations": ["依赖", "负责"] } }));
+  });
+
   it("从记忆详情取消置顶", async () => {
     mocks.api.mockImplementation(async (url: string) => url === "/api/overview" ? overview : {
       id: "m", content: "检查", kind: "fact", pinned: true, layer: "team", recordStatus: "active",
