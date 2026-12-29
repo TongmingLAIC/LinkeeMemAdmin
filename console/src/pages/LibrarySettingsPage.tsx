@@ -75,5 +75,16 @@ export function LibrarySettingsPage({ base, eventControls }: { base: string; eve
         打开后，非管理员上传的文档和数据表进入“变更记录”的待审资料，管理员通过后才导入并可检索；管理员上传直接生效。
       </Typography.Paragraph>
     </div>}
+    {typeof settings.data?.settings["graph.extract"] === "boolean" && <div style={{ marginTop: 16 }}>
+      <Space>
+        <label htmlFor="graph-extract">后台从资料抽取图谱关系</label>
+        <Switch id="graph-extract" checked={settings.data.settings["graph.extract"]} disabled={save.isPending}
+          onChange={value => save.mutate({ "graph.extract": value })} />
+      </Space>
+      <Typography.Paragraph type="secondary" style={{ marginTop: 4 }}>
+        打开后，后台沉淀会从上传的资料片段中抽取主体—关系—客体并写入图谱；每条关系都要有原文引文，
+        资料被替换或撤回时关系随之归档。团队层沿用“团队记忆发布策略”：auto 直接生效，review 先进待审。
+      </Typography.Paragraph>
+    </div>}
   </div>;
 }

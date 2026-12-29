@@ -12,7 +12,7 @@ export interface EngineStatus {
 
 export type RecallInclude = "memory" | "records" | "events" | "evidence";
 export interface LibrarySettings {
-  workspace: string; settings: { "recall.layer_quota": number; "recall.include"?: RecallInclude[]; "terms.protect"?: boolean; "recall.project_default"?: "current" | "all"; "materials.review"?: boolean }; ignored: string[]; configured?: string[];
+  workspace: string; settings: { "recall.layer_quota": number; "recall.include"?: RecallInclude[]; "terms.protect"?: boolean; "recall.project_default"?: "current" | "all"; "materials.review"?: boolean; "graph.extract"?: boolean; "graph.extract.minConfidence"?: number; "graph.extract.maxPerSegment"?: number; "graph.relations"?: string[] }; ignored: string[]; configured?: string[];
 }
 
 export interface WorkspaceSummary {

@@ -59,6 +59,14 @@ describe("库设置与记忆管理", () => {
     expect(screen.getByText("未启用")).toBeInTheDocument();
   });
 
+  it("单独开启资料图谱抽取时提交 graph.extract", async () => {
+    mocks.api.mockResolvedValue({ settings: { "recall.layer_quota": 0.5, "graph.extract": false } });
+    mocks.send.mockResolvedValue({ settings: { "recall.layer_quota": 0.5, "graph.extract": true }, ignored: [] });
+    show(<LibrarySettingsPage base={base} />);
+    fireEvent.click(await screen.findByLabelText("后台从资料抽取图谱关系"));
+    await waitFor(() => expect(mocks.send).toHaveBeenCalledWith("POST", base + "/settings", { settings: { "graph.extract": true } }));
+  });
+
   it("从记忆详情取消置顶", async () => {
     mocks.api.mockImplementation(async (url: string) => url === "/api/overview" ? overview : {
       id: "m", content: "检查", kind: "fact", pinned: true, layer: "team", recordStatus: "active",
