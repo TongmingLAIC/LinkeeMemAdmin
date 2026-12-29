@@ -237,11 +237,17 @@ export interface WholeNode { id: string; label: string; type: string }
 export interface WholeEdge { source: string; target: string; relation: string; weight: number }
 /** view/graph?full=1 才带。实体或关系超过记忆服务的上限时只有连接最多的那些，truncated 为真。 */
 export interface WholeGraph { nodes: WholeNode[]; edges: WholeEdge[]; truncated: boolean }
+export interface GraphExtractStat {
+  source: string; total: number; active: number; archived: number; withdrawn: number; manual: number;
+  recalls: number; recalled: number; confidence: number;
+}
 export interface GraphView {
   workspace: string; nodes: number; edges: number; nodeTypes: Record<string, number>; relations: Record<string, number>;
   entities: GraphNode[]; around: { center: GraphNode; nodes: GraphNode[]; edges: GraphEdge[] } | null; missing: string;
   /** 记忆服务的版本较旧时没有这一项，页面就不画全图。 */
   graph?: WholeGraph;
+  /** 按来源文档聚合的抽取关系表现；旧版记忆服务没有这一项。 */
+  extractStats?: GraphExtractStat[];
 }
 
 export interface SkillItem { name: string; description: string; keywords: string[]; version: string; source: "builtin" | "profile" }

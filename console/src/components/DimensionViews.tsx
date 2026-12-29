@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Alert, App, Button, Collapse, Descriptions, Empty, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Space, Statistic, Switch, Table, Tag, Typography, Upload } from "antd";
 import { ApiError, api, send } from "../api/client";
-import { deviceTypeLabel, type DbRowsView, type DbView, type DeviceItem, type DevicesView, type DreamView, type EvolutionView, type GraphEdge, type GraphNode, type GraphView, type KbDocumentDetail, type KbVersion, type KbVersionsView, type KbView, type MaterialAuditView, type MaterialItem, type MaterialsView, type PendingMaterial, type PendingMaterialsView, type RecycleView, type RequestTraceItem, type RequestTraceView, type ShortcutsView, type SkillsView } from "../api/types";
+import { deviceTypeLabel, type DbRowsView, type DbView, type DeviceItem, type DevicesView, type DreamView, type EvolutionView, type GraphEdge, type GraphExtractStat, type GraphNode, type GraphView, type KbDocumentDetail, type KbVersion, type KbVersionsView, type KbView, type MaterialAuditView, type MaterialItem, type MaterialsView, type PendingMaterial, type PendingMaterialsView, type RecycleView, type RequestTraceItem, type RequestTraceView, type ShortcutsView, type SkillsView } from "../api/types";
 import { textWidth, typeColors } from "./graphLayout";
 import { WholeGraphCard } from "./WholeGraph";
 import { errorText, formatTime, LoadError, Mono, relativeTime, useAdmin, useSession } from "./common";
@@ -568,6 +568,19 @@ function DbTableRows({ base, table, columns }: { base: string; table: string; co
         ? <WholeGraphCard graph={graph} total={{ nodes: data.nodes, edges: data.edges }} counts={data.nodeTypes} selected={query.entity} onSelect={pick}
           folded={folded} onFold={setFolded} />
         : <Empty description="图谱里还没有实体和关系" style={{ padding: 24 }} />) : null}
+      {data.extractStats?.length ? <div style={{ margin: "0 16px 12px" }}>
+        <Typography.Title level={5} style={{ margin: "8px 0" }}>抽取质量 <Typography.Text type="secondary">按来源文档统计，用来调整置信度下限和关系白名单</Typography.Text></Typography.Title>
+        <Table<GraphExtractStat> rowKey="source" size="small" pagination={data.extractStats.length > 10 ? { pageSize: 10 } : false}
+          dataSource={data.extractStats}
+          columns={[
+            { title: "来源", dataIndex: "source" },
+            { title: "抽取", dataIndex: "total", width: 70 },
+            { title: "生效", dataIndex: "active", width: 70 },
+            { title: "已归档", width: 150, render: (_, row) => row.archived ? `${row.archived}（撤回 ${row.withdrawn} / 手工 ${row.manual}）` : "0" },
+            { title: "被召回", width: 120, render: (_, row) => row.recalls ? `${row.recalled} 条 / ${row.recalls} 次` : "0" },
+            { title: "平均置信度", dataIndex: "confidence", width: 110 },
+          ]} />
+      </div> : null}
       {data.missing ? <Alert type="warning" showIcon message={`没有找到标识为 ${data.missing} 的实体`} style={{ margin: "0 16px 12px" }} /> : null}
       {query.q && !data.entities.length ? <Empty description="没有匹配的实体" style={{ padding: 16 }} /> : null}
       {data.entities.length > 0 ? <ul className="memory-list">{data.entities.map(entity => (
