@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Alert, App, Button, Collapse, Descriptions, Empty, Input, InputNumber, Modal, Segmented, Select, Space, Statistic, Switch, Table, Tag, Typography } from "antd";
-import { ApiError, send } from "../api/client";
-import { deviceTypeLabel, type DbView, type DeviceItem, type DevicesView, type DreamView, type EvolutionView, type GraphEdge, type GraphNode, type GraphView, type KbView, type MaterialItem, type MaterialsView, type RequestTraceItem, type RequestTraceView, type ShortcutsView, type SkillsView } from "../api/types";
+import { Alert, App, Button, Collapse, Descriptions, Empty, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Space, Statistic, Switch, Table, Tag, Typography, Upload } from "antd";
+import { ApiError, api, send } from "../api/client";
+import { deviceTypeLabel, type DbRowsView, type DbView, type DeviceItem, type DevicesView, type DreamView, type EvolutionView, type GraphEdge, type GraphNode, type GraphView, type KbDocumentDetail, type KbView, type MaterialItem, type MaterialsView, type RequestTraceItem, type RequestTraceView, type ShortcutsView, type SkillsView } from "../api/types";
 import { textWidth, typeColors } from "./graphLayout";
 import { WholeGraphCard } from "./WholeGraph";
 import { errorText, formatTime, LoadError, Mono, relativeTime, useAdmin, useSession } from "./common";
@@ -18,6 +18,18 @@ function fmtSize(bytes: number) {
   if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1048576).toFixed(1)} MB`;
 }
+
+/** 把要上传的文件读成 base64（不带 data URL 前缀）。 */
+function readBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? "").split(",")[1] ?? "");
+    reader.onerror = () => reject(reader.error ?? new Error("读取文件失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
+const LAYER_OPTIONS = [{ value: "team", label: "团队共享" }, { value: "member", label: "仅管理员个人" }];
 
 /** 一个维度读不到时的提示。记忆服务版本旧（接口返回 404）和管理平台连不上它，说法不一样。 */
 function Problem({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
@@ -83,16 +95,76 @@ function DevicesSection({ base }: { base: string }) {
 }
 
 function KbSection({ base }: { base: string }) {
+  const { message } = App.useApp();
   const view = useAdmin<KbView>(`view-kb-${base}`, `${base}/view/kb`, { retry: false });
   const data = view.data;
   const files = data ? [...data.documents].sort((a, b) => a.path.localeCompare(b.path)) : [];
+  const refresh = () => void view.refetch();
+  const [upload, setUpload] = useState<{ file?: File; layer: "team" | "member"; project: string }>();
+  const [editing, setEditing] = useState<{ source: string; text: string; loading: boolean }>();
+  const [busy, setBusy] = useState(false);
+  const submitUpload = async () => {
+    if (!upload?.file) {
+      message.warning("请先选择要上传的文件");
+      return;
+    }
+    setBusy(true);
+    try {
+      const contentBase64 = await readBase64(upload.file);
+      const result = await send<{ source: string }>("POST", `${base}/kb/upload`,
+        { filename: upload.file.name, contentBase64, layer: upload.layer, project: upload.project.trim() });
+      message.success(`已上传 ${result.source || upload.file.name}`);
+      setUpload(undefined);
+      refresh();
+    } catch (cause) {
+      message.error(errorText(cause, "上传失败"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const openEdit = async (source: string) => {
+    setEditing({ source, text: "", loading: true });
+    try {
+      const detail = await api<KbDocumentDetail>(`${base}/kb/document?source=${encodeURIComponent(source)}`);
+      setEditing({ source, text: detail.text, loading: false });
+    } catch (cause) {
+      message.error(errorText(cause, "读取文档失败"));
+      setEditing(undefined);
+    }
+  };
+  const saveEdit = async () => {
+    if (!editing) return;
+    setBusy(true);
+    try {
+      await send("POST", `${base}/kb/document/update`, { source: editing.source, text: editing.text });
+      message.success("文档已保存");
+      setEditing(undefined);
+      refresh();
+    } catch (cause) {
+      message.error(errorText(cause, "保存失败"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const remove = async (source: string) => {
+    try {
+      await send("POST", `${base}/kb/document/delete`, { source });
+      message.success("已删除文档");
+      refresh();
+    } catch (cause) {
+      message.error(errorText(cause, "删除失败"));
+    }
+  };
   return <>
-    <Problem error={view.error} onRetry={() => void view.refetch()} />
+    <Problem error={view.error} onRetry={refresh} />
     {data && <>
       <div className="view-stats">
         <Statistic title="文档" value={data.documentCount} />
         <Statistic title="分块" value={data.chunks ?? "—"} />
         <Statistic title="索引" value={PROVIDERS[data.provider] || "未建索引"} />
+      </div>
+      <div className="panel-toolbar">
+        <Button size="small" type="primary" onClick={() => setUpload({ layer: "team", project: "" })}>上传文档</Button>
       </div>
       {data.reason ? <Alert type={data.available ? "info" : "warning"} showIcon message={data.reason} style={{ margin: "0 16px 12px" }} /> : null}
       <Table<KbView["documents"][number]> rowKey="path" size="small" pagination={files.length > 20 ? { pageSize: 20, hideOnSinglePage: true } : false}
@@ -101,16 +173,84 @@ function KbSection({ base }: { base: string }) {
           { title: "类别", dataIndex: "kind", width: 90, render: (kind: string) => <Tag bordered={false}>{FILE_KINDS[kind] || kind}</Tag> },
           { title: "路径", dataIndex: "path", render: (path: string) => <Mono>{path}</Mono> },
           { title: "大小", dataIndex: "size", width: 100, align: "right", render: (size: number) => fmtSize(size) },
+          { title: "操作", key: "actions", width: 130, render: (_, row) => <Space size={4}>
+            <Button type="link" size="small" onClick={() => void openEdit(row.path)}>编辑</Button>
+            <Popconfirm title={`删除文档 ${row.path}？`} okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => void remove(row.path)}>
+              <Button type="link" size="small" danger>删除</Button>
+            </Popconfirm>
+          </Space> },
         ]} />
+      <Modal title="上传文档" open={!!upload} onCancel={() => setUpload(undefined)} onOk={() => void submitUpload()} okText="上传"
+        cancelText="取消" confirmLoading={busy} destroyOnHidden>
+        {upload && <>
+          <Upload.Dragger maxCount={1} accept=".txt,.md,.csv,.tsv,.json,.log,.pdf,.docx,.xlsx,.xlsm" beforeUpload={file => {
+            setUpload(current => current ? { ...current, file } : current);
+            return false;
+          }} onRemove={() => setUpload(current => current ? { ...current, file: undefined } : current)}>
+            <p>点击或拖入文件（文本、Markdown、PDF、Word、Excel，最大 20MB）</p>
+          </Upload.Dragger>
+          <Space wrap style={{ marginTop: 12 }}>
+            <label className="field">归属库
+              <Select size="small" value={upload.layer} style={{ width: 130 }} options={LAYER_OPTIONS}
+                onChange={layer => setUpload({ ...upload, layer })} />
+            </label>
+            <label className="field">项目
+              <Input size="small" value={upload.project} placeholder="留空表示不归项目" onChange={event => setUpload({ ...upload, project: event.target.value })} />
+            </label>
+          </Space>
+        </>}
+      </Modal>
+      <Modal title={`编辑文档：${editing?.source ?? ""}`} open={!!editing} onCancel={() => setEditing(undefined)} onOk={() => void saveEdit()}
+        okText="保存" cancelText="取消" confirmLoading={busy} width={720} destroyOnHidden>
+        {editing ? <Input.TextArea rows={16} value={editing.text} disabled={editing.loading}
+          placeholder={editing.loading ? "正在读取文档…" : ""} onChange={event => setEditing({ ...editing, text: event.target.value })} /> : null}
+      </Modal>
     </>}
   </>;
 }
 
 function DbSection({ base }: { base: string }) {
+  const { message } = App.useApp();
   const view = useAdmin<DbView>(`view-db-${base}`, `${base}/view/db`, { retry: false });
   const data = view.data;
+  const [upload, setUpload] = useState<{ file?: File; table: string; ifExists: "append" | "replace" | "fail"; layer: "team" | "member" }>();
+  const [busy, setBusy] = useState(false);
+  const refresh = () => void view.refetch();
+  const submitUpload = async () => {
+    if (!upload?.file) {
+      message.warning("请先选择要上传的文件");
+      return;
+    }
+    setBusy(true);
+    try {
+      const contentBase64 = await readBase64(upload.file);
+      const result = await send<{ imported: number; tables: { table: string }[]; truncated?: boolean }>("POST", `${base}/db/upload`, {
+        filename: upload.file.name, contentBase64, table: upload.table.trim(), if_exists: upload.ifExists, layer: upload.layer,
+      });
+      const names = (result.tables || []).map(item => item.table).join("、");
+      message.success(`已导入 ${result.imported} 行${names ? `（${names}）` : ""}${result.truncated ? "，超出上限的部分已截断" : ""}`);
+      setUpload(undefined);
+      refresh();
+    } catch (cause) {
+      message.error(errorText(cause, "上传失败"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const removeTable = async (table: string) => {
+    try {
+      await send("POST", `${base}/db/table/delete`, { table });
+      message.success("已删除数据表");
+      refresh();
+    } catch (cause) {
+      message.error(errorText(cause, "删除失败"));
+    }
+  };
   return <>
-    <Problem error={view.error} onRetry={() => void view.refetch()} />
+    <Problem error={view.error} onRetry={refresh} />
+    <div className="panel-toolbar">
+      <Button size="small" type="primary" onClick={() => setUpload({ table: "", ifExists: "append", layer: "team" })}>上传数据表</Button>
+    </div>
     {data && !data.available ? <Alert type="warning" showIcon message={data.reason} style={{ margin: 16 }} /> : null}
     {data && data.available && !data.tables.length ? <Empty description={data.reason || "还没有数据表"} style={{ padding: 24 }} /> : null}
     {data && data.tables.length > 0 && <>
@@ -121,23 +261,125 @@ function DbSection({ base }: { base: string }) {
       </div>
       <Collapse className="table-list" items={data.tables.map(item => ({
         key: item.name,
-        label: <Space><Mono>{item.name}</Mono><Typography.Text type="secondary">{item.rows === null ? "行数读不到" : `${item.rows} 行`}</Typography.Text></Space>,
-        children: <Table<DbView["tables"][number]["columns"][number]> rowKey="name" size="small" pagination={false} dataSource={item.columns}
-          columns={[
-            { title: "列", dataIndex: "name", render: (name: string) => <Mono>{name}</Mono> },
-            { title: "类型", dataIndex: "type", width: 140, render: (type: string) => type || "—" },
-            { title: "可空", dataIndex: "nullable", width: 80, render: (nullable: boolean) => nullable ? "是" : "否" },
-            { title: "主键", dataIndex: "primary", width: 80, render: (primary: boolean) => primary ? "是" : "" },
-          ]} />,
+        label: <Space><Mono>{item.name}</Mono><Typography.Text type="secondary">{item.rows === null ? "行数读不到" : `${item.rows} 行`}</Typography.Text>
+          <Popconfirm title={`删除数据表 ${item.name}？`} okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => void removeTable(item.name)}>
+            <Button type="link" size="small" danger onClick={event => event.stopPropagation()}>删除表</Button>
+          </Popconfirm></Space>,
+        children: <div>
+          <Table<DbView["tables"][number]["columns"][number]> rowKey="name" size="small" pagination={false} dataSource={item.columns}
+            columns={[
+              { title: "列", dataIndex: "name", render: (name: string) => <Mono>{name}</Mono> },
+              { title: "类型", dataIndex: "type", width: 140, render: (type: string) => type || "—" },
+              { title: "可空", dataIndex: "nullable", width: 80, render: (nullable: boolean) => nullable ? "是" : "否" },
+              { title: "主键", dataIndex: "primary", width: 80, render: (primary: boolean) => primary ? "是" : "" },
+            ]} />
+          <DbTableRows base={base} table={item.name} columns={item.columns.map(column => column.name)} />
+        </div>,
       }))} />
     </>}
+    <Modal title="上传数据表" open={!!upload} onCancel={() => setUpload(undefined)} onOk={() => void submitUpload()} okText="上传"
+      cancelText="取消" confirmLoading={busy} destroyOnHidden>
+      {upload && <>
+        <Upload.Dragger maxCount={1} accept=".csv,.tsv,.xlsx,.xlsm" beforeUpload={file => {
+          setUpload(current => current ? { ...current, file } : current);
+          return false;
+        }} onRemove={() => setUpload(current => current ? { ...current, file: undefined } : current)}>
+          <p>点击或拖入 CSV、TSV 或 Excel 文件（最大 20MB）</p>
+        </Upload.Dragger>
+        <Space wrap style={{ marginTop: 12 }}>
+          <label className="field">表名
+            <Input size="small" value={upload.table} placeholder="留空用文件名" onChange={event => setUpload({ ...upload, table: event.target.value })} />
+          </label>
+          <label className="field">表已存在时
+            <Select size="small" value={upload.ifExists} style={{ width: 110 }} onChange={ifExists => setUpload({ ...upload, ifExists })}
+              options={[{ value: "append", label: "追加" }, { value: "replace", label: "替换" }, { value: "fail", label: "报错" }]} />
+          </label>
+          <label className="field">归属库
+            <Select size="small" value={upload.layer} style={{ width: 130 }} options={LAYER_OPTIONS}
+              onChange={layer => setUpload({ ...upload, layer })} />
+          </label>
+        </Space>
+      </>}
+    </Modal>
   </>;
 }
 
+/** 一张数据表里的行：可新增、编辑单元格、删除。 */
+function DbTableRows({ base, table, columns }: { base: string; table: string; columns: string[] }) {
+  const { message } = App.useApp();
+  const rows = useAdmin<DbRowsView>(`db-rows-${base}-${table}`, `${base}/db/rows?table=${encodeURIComponent(table)}&limit=100`, { retry: false });
+  const [editing, setEditing] = useState<{ rowid: number | null; values: Record<string, string> }>();
+  const [busy, setBusy] = useState(false);
+  const data = rows.data;
+  const cols = data?.columns?.length ? data.columns : columns;
+  const startAdd = () => setEditing({ rowid: null, values: Object.fromEntries(cols.map(column => [column, ""])) });
+  const startEdit = (row: Record<string, unknown>) => setEditing({
+    rowid: Number(row._rowid),
+    values: Object.fromEntries(cols.map(column => [column, row[column] === null || row[column] === undefined ? "" : String(row[column])])),
+  });
+  const save = async () => {
+    if (!editing) return;
+    setBusy(true);
+    try {
+      if (editing.rowid === null) {
+        await send("POST", `${base}/db/rows`, { table, action: "insert", records: [editing.values] });
+        message.success("已新增一行");
+      } else {
+        await send("POST", `${base}/db/rows`, { table, action: "update", rowid: editing.rowid, values: editing.values });
+        message.success("已保存");
+      }
+      setEditing(undefined);
+      void rows.refetch();
+    } catch (cause) {
+      message.error(errorText(cause, "保存失败"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const remove = async (rowid: number) => {
+    try {
+      await send("POST", `${base}/db/rows`, { table, action: "delete", rowid });
+      message.success("已删除一行");
+      void rows.refetch();
+    } catch (cause) {
+      message.error(errorText(cause, "删除失败"));
+    }
+  };
+  return <div style={{ marginTop: 12 }}>
+    <Problem error={rows.error} onRetry={() => void rows.refetch()} />
+    <Space style={{ marginBottom: 8 }}>
+      <Button size="small" onClick={startAdd}>新增行</Button>
+      {data ? <Typography.Text type="secondary">{data.truncated ? "只显示前 100 行" : `共 ${data.rows.length} 行`}</Typography.Text> : null}
+    </Space>
+    {data ? <Table<Record<string, unknown>> rowKey={row => String(row._rowid)} size="small" pagination={false}
+      dataSource={data.rows} loading={rows.isLoading} locale={{ emptyText: <Empty description="还没有数据行" /> }}
+      columns={[
+        ...cols.map(column => ({ title: column, dataIndex: column, render: (value: unknown) => value === null || value === undefined ? "" : String(value) })),
+        { title: "操作", key: "actions", width: 110, render: (_: unknown, row: Record<string, unknown>) => <Space size={4}>
+          <Button type="link" size="small" onClick={() => startEdit(row)}>编辑</Button>
+          <Popconfirm title="删除这一行？" okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => void remove(Number(row._rowid))}>
+            <Button type="link" size="small" danger>删除</Button>
+          </Popconfirm>
+        </Space> },
+      ]} /> : null}
+    <Modal title={editing?.rowid === null ? `新增一行：${table}` : `编辑第 ${editing?.rowid ?? ""} 行`} open={!!editing}
+      onCancel={() => setEditing(undefined)} onOk={() => void save()} okText="保存" cancelText="取消" confirmLoading={busy} destroyOnHidden>
+      {editing ? <Space direction="vertical" style={{ width: "100%" }}>
+        {cols.map(column => <label key={column} className="field" style={{ width: "100%" }}>{column}
+          <Input value={editing.values[column] ?? ""} onChange={event => setEditing({ ...editing, values: { ...editing.values, [column]: event.target.value } })} />
+        </label>)}
+      </Space> : null}
+    </Modal>
+  </div>;
+}
+
   function GraphSection({ base }: { base: string }) {
+    const { message } = App.useApp();
     const [query, setQuery] = useState({ q: "", entity: "" });
     // 全图收起没收起记在这里：下面那一块在搜索、选实体时会整块重建，记在面板自己身上会一选实体就展开。
     const [folded, setFolded] = useState(false);
+    const [adding, setAdding] = useState<{ subject: string; relation: string; object: string }>();
+    const [busy, setBusy] = useState(false);
   const search = new URLSearchParams();
   if (query.q) search.set("q", query.q);
   if (query.entity) search.set("entity", query.entity);
@@ -148,6 +390,45 @@ function DbSection({ base }: { base: string }) {
   const graph = whole.data?.graph;
   const colors = useMemo(() => typeColors(data?.nodeTypes ?? {}), [data?.nodeTypes]);
   const pick = (id: string) => setQuery({ q: query.q, entity: id });
+  const refresh = () => { void view.refetch(); void whole.refetch(); };
+  const addTriple = async () => {
+    if (!adding) return;
+    if (!adding.subject.trim() || !adding.relation.trim() || !adding.object.trim()) {
+      message.warning("请填写主体、关系和客体");
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await send<{ upserted?: number }>("POST", `${base}/graph/triples`,
+        { triples: [{ subject: adding.subject.trim(), relation: adding.relation.trim(), object: adding.object.trim() }] });
+      message.success(`已写入 ${result.upserted ?? 1} 条关系`);
+      setAdding(undefined);
+      refresh();
+    } catch (cause) {
+      message.error(errorText(cause, "写入失败"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const deleteTriple = async (memoryId: string) => {
+    try {
+      await send("POST", `${base}/graph/triples/delete`, { memoryId });
+      message.success("已删除关系");
+      refresh();
+    } catch (cause) {
+      message.error(errorText(cause, "删除失败"));
+    }
+  };
+  const deleteEntity = async (entity: string) => {
+    try {
+      await send("POST", `${base}/graph/entity/delete`, { entity });
+      message.success(`已删除实体 ${entity} 的关系`);
+      setQuery({ q: query.q, entity: "" });
+      refresh();
+    } catch (cause) {
+      message.error(errorText(cause, "删除失败"));
+    }
+  };
   return <>
     <Problem error={view.error} onRetry={() => void view.refetch()} />
     {data && <>
@@ -160,6 +441,7 @@ function DbSection({ base }: { base: string }) {
       <div className="panel-toolbar">
         <Input.Search size="small" allowClear placeholder="按名称或标识搜实体" style={{ width: 240 }} onSearch={value => setQuery({ q: value.trim(), entity: "" })} />
         {query.entity ? <Button size="small" onClick={() => setQuery({ q: query.q, entity: "" })}>清除选中</Button> : null}
+        <Button size="small" type="primary" onClick={() => setAdding({ subject: "", relation: "", object: "" })}>新增关系</Button>
         <span className="spacer" />
         <Typography.Text type="secondary">类型：</Typography.Text>
         {Object.entries(data.nodeTypes).map(([name, count]) => <span key={name} className="type-key"><i style={{ background: colors[name] }} />{name} {count}</span>)}
@@ -183,7 +465,13 @@ function DbSection({ base }: { base: string }) {
       ))}</ul> : null}
       {!query.q && !query.entity && !graph ? <Empty description="搜一个实体，看它连着什么" style={{ padding: 24 }} /> : null}
       {data.around ? <div className="graph-pane">
-        <Typography.Title level={5} style={{ margin: "0 16px" }}>{data.around.center.label} 的邻居 <Typography.Text type="secondary">{data.around.edges.length} 条关系</Typography.Text></Typography.Title>
+        <Space style={{ margin: "0 16px" }}>
+          <Typography.Title level={5} style={{ margin: 0 }}>{data.around.center.label} 的邻居 <Typography.Text type="secondary">{data.around.edges.length} 条关系</Typography.Text></Typography.Title>
+          <Popconfirm title={`删除实体 ${data.around.center.label} 的全部关系？`} okText="删除" cancelText="取消" okButtonProps={{ danger: true }}
+            onConfirm={() => void deleteEntity(data.around!.center.id)}>
+            <Button size="small" danger>删除实体</Button>
+          </Popconfirm>
+        </Space>
         <NeighborGraph around={data.around} />
         <Table<GraphEdge> rowKey={(_, index) => String(index)} size="small" pagination={false}
           dataSource={data.around.edges}
@@ -192,8 +480,21 @@ function DbSection({ base }: { base: string }) {
             { title: "关系", dataIndex: "relation", width: 160 },
             { title: "对方", render: (_, edge) => edge.source === data.around!.center.id ? edge.target : edge.source },
             { title: "权重", dataIndex: "weight", width: 80 },
+            { title: "操作", key: "actions", width: 80, render: (_, edge) => edge.memoryId
+              ? <Popconfirm title="删除这条关系？" okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => void deleteTriple(edge.memoryId!)}>
+                  <Button type="link" size="small" danger>删除</Button>
+                </Popconfirm>
+              : <Typography.Text type="secondary">—</Typography.Text> },
           ]} />
       </div> : null}
+      <Modal title="新增关系" open={!!adding} onCancel={() => setAdding(undefined)} onOk={() => void addTriple()} okText="写入"
+        cancelText="取消" confirmLoading={busy} destroyOnHidden>
+        {adding ? <Space direction="vertical" style={{ width: "100%" }}>
+          <label className="field" style={{ width: "100%" }}>主体<Input value={adding.subject} placeholder="例如：张三" onChange={event => setAdding({ ...adding, subject: event.target.value })} /></label>
+          <label className="field" style={{ width: "100%" }}>关系<Input value={adding.relation} placeholder="例如：负责" onChange={event => setAdding({ ...adding, relation: event.target.value })} /></label>
+          <label className="field" style={{ width: "100%" }}>客体<Input value={adding.object} placeholder="例如：海星计划验收" onChange={event => setAdding({ ...adding, object: event.target.value })} /></label>
+        </Space> : null}
+      </Modal>
     </>}
   </>;
 }

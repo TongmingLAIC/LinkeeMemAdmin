@@ -7,7 +7,7 @@ export type EngineMode = "personal" | "enterprise";
 
 export interface EngineStatus {
   url: string; hasToken: boolean; ok: boolean; message?: string; grants?: number; revoked?: number; reconciled?: boolean;
-  mode?: EngineMode; profile?: string; version?: string | null; personalExperiences?: boolean; libraryControls?: boolean; projectControls?: boolean; crossControls?: boolean; recordControls?: boolean; eventControls?: boolean; governanceControls?: boolean;
+  mode?: EngineMode; profile?: string; version?: string | null; personalExperiences?: boolean; libraryControls?: boolean; projectControls?: boolean; crossControls?: boolean; recordControls?: boolean; eventControls?: boolean; governanceControls?: boolean; materialControls?: boolean;
 }
 
 export type RecallInclude = "memory" | "records" | "events" | "evidence";
@@ -201,7 +201,19 @@ export interface DbTable { name: string; columns: DbColumn[]; rows: number | nul
 export interface DbView { workspace: string; available: boolean; reason: string; tableCount: number; tables: DbTable[] }
 
 export interface GraphNode { id: string; label: string; type: string; props: Record<string, string> }
-export interface GraphEdge { source: string; target: string; relation: string; weight: number; direction: "in" | "out" }
+export interface GraphEdge { source: string; target: string; relation: string; weight: number; direction: "in" | "out"; memoryId?: string }
+/** 一份文档的分块和正文，编辑文档前先取。 */
+export interface KbDocumentDetail {
+  workspace: string; source: string; text: string; layer: string; person: string; project: string; updatedAt: number;
+  chunks: { id: string; ordinal: number; text: string; createdAt: number }[];
+}
+/** 一张数据表的行；每行带 _rowid，编辑和删除用它定位。 */
+export interface DbRowsView {
+  table: string; columns: string[]; rows: (Record<string, unknown> & { _rowid: number })[]; truncated: boolean;
+}
+/** 管理端资料写操作的审计（上传、编辑、删除）。 */
+export interface MaterialAuditEntry { id: number; at: string; operator: string; action: string; target: string; detail: string }
+export interface MaterialAuditView { workspace: string; items: MaterialAuditEntry[] }
 /** 整张图里的一个实体和一条关系：只有画图要用的字段，不带属性。 */
 export interface WholeNode { id: string; label: string; type: string }
 export interface WholeEdge { source: string; target: string; relation: string; weight: number }

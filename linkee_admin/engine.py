@@ -56,7 +56,10 @@ class EngineClient:
         *, query: dict[str, list[str]] | None = None,
     ) -> dict[str, Any]:
         if resource not in GOVERNANCE_GET | GOVERNANCE_POST and resource not in {"projects", "terms", "terms/import", "terms/delete", "private-audit",
-                            "records", "records/archive", "shares", "shares/approve", "shares/reject", "events", "event"}:
+                            "records", "records/archive", "shares", "shares/approve", "shares/reject", "events", "event",
+                            "kb/upload", "kb/document", "kb/document/update", "kb/document/delete",
+                            "db/upload", "db/rows", "db/table/delete", "graph/triples", "graph/triples/delete",
+                            "graph/entity/delete", "audit"}:
             raise ValueError("不支持的管理接口")
         if method == "GET":
             params = {**(query or {}), "workspace": [workspace]}

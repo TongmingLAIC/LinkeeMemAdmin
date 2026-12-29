@@ -165,6 +165,19 @@ class EngineHandler(BaseHTTPRequestHandler):
             self.server.last_memories_query = parse_qs(parsed.query)
             self._json({"items": [{"id": "m-1", "layer": "team", "person": "admin", "excerpt": "周会在周一", "recordStatus": "active"}]})
             return
+        if path in {"/admin/kb/document", "/admin/db/rows", "/admin/audit"}:
+            query = parse_qs(parsed.query)
+            self.server.material_query = (path, query)
+            if path == "/admin/kb/document":
+                self._json({"workspace": query.get("workspace", [""])[0], "source": query.get("source", [""])[0],
+                            "chunks": [], "text": "海星计划", "layer": "team", "person": "admin", "project": "", "updatedAt": ""})
+            elif path == "/admin/db/rows":
+                self._json({"table": query.get("table", [""])[0], "columns": ["name"], "rows": [{"_rowid": 1, "name": "甲"}], "truncated": False})
+            else:
+                self._json({"workspace": query.get("workspace", [""])[0], "items": [{"id": 1, "at": "2026-01-01T00:00:00+00:00",
+                                                                                     "operator": "admin", "action": "kb_upload",
+                                                                                     "target": "a.md", "detail": ""}]})
+            return
         if path == "/admin/memory":
             self._json({"id": "m-1", "layer": "team", "person": "admin", "content": "周会在周一", "recordStatus": "active", "supersedes": ""})
             return
@@ -226,6 +239,9 @@ class EngineHandler(BaseHTTPRequestHandler):
                 self._json({"error": "素材不存在"}, 400)
                 return
             self._json({"id": "mat-1", "status": "withdrawn", "memories": 2 if payload.get("hard") else 1, "hard": bool(payload.get("hard"))})
+        if path.startswith(("/admin/kb/", "/admin/db/", "/admin/graph/")):
+            self._json({"ok": True, "path": path})
+            return
         if path == "/admin/experiences/approve" and getattr(self.server, "approve_reply", None) is not None:
             # 较新的记忆服务会说明有没有同时发布成技能。
             self._json(self.server.approve_reply)
@@ -1080,6 +1096,54 @@ class ApiFlowTests(unittest.TestCase):
         self.assertEqual(self.call("POST", "/api/personal/view/dream", {"idleSeconds": 30})[0], 200)
         self.assertEqual(self.engine.calls[-1], ("/admin/dream", {"idleSeconds": 30}))
         self.assertEqual(self.store.recent_audit(1)[0]["action"], "修改沉淀时机")
+
+    def test_material_upload_edit_delete_and_audit_routes(self):
+        self.signIn()
+        self.call("POST", "/api/workspaces", {"name": "alpha"})
+        self.engine.version = "0.6.1"
+        status, body = self.call("POST", "/api/workspaces/alpha/kb/upload", {"filename": "a.md", "contentBase64": "aGk="})
+        self.assertEqual(status, 409)
+        self.assertIn("0.7.0", body["detail"])
+        self.engine.version = "0.7.0"
+
+        status, _ = self.call("POST", "/api/workspaces/alpha/kb/upload",
+                              {"filename": "a.md", "contentBase64": "aGk=", "layer": "team", "workspace": "x"})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.engine.calls[-1], ("/admin/kb/upload", {"workspace": "alpha", "filename": "a.md", "contentBase64": "aGk=", "layer": "team"}))
+        self.assertEqual(self.store.recent_audit(1)[0]["action"], "上传文档")
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/kb/upload", {"filename": "a.md"})[0], 400)
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/kb/upload", {"filename": "a.md", "contentBase64": "aGk=", "layer": "bad"})[0], 400)
+
+        status, detail = self.call("GET", "/api/workspaces/alpha/kb/document?source=a.md")
+        self.assertEqual((status, detail["source"]), (200, "a.md"))
+        self.assertEqual(self.engine.material_query, ("/admin/kb/document", {"workspace": ["alpha"], "source": ["a.md"]}))
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/kb/document/update", {"source": "a.md"})[0], 400)
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/kb/document/update", {"source": "a.md", "text": "新版"})[0], 200)
+        self.assertEqual(self.store.recent_audit(1)[0]["action"], "更新文档")
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/kb/document/delete", {"source": "a.md"})[0], 200)
+        self.assertEqual(self.store.recent_audit(1)[0]["action"], "删除文档")
+
+        status, rows = self.call("GET", "/api/workspaces/alpha/db/rows?table=t1&limit=10")
+        self.assertEqual((status, rows["table"]), (200, "t1"))
+        self.assertEqual(self.engine.material_query, ("/admin/db/rows", {"workspace": ["alpha"], "table": ["t1"], "limit": ["10"]}))
+        self.assertEqual(self.call("GET", "/api/workspaces/alpha/db/rows")[0], 400)
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/db/rows", {"table": "t1", "action": "update", "rowid": "1", "values": {"a": 1}})[0], 400)
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/db/rows", {"table": "t1", "action": "insert", "records": []})[0], 400)
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/db/rows", {"table": "t1", "action": "update", "rowid": 1, "values": {"a": 1}})[0], 200)
+        self.assertEqual(self.engine.calls[-1], ("/admin/db/rows", {"workspace": "alpha", "table": "t1", "action": "update", "rowid": 1, "values": {"a": 1}}))
+        self.assertEqual(self.store.recent_audit(1)[0]["detail"], "alpha · t1/update")
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/db/upload", {"filename": "t.csv", "contentBase64": "aGk=", "if_exists": "nope"})[0], 400)
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/db/upload", {"filename": "t.csv", "contentBase64": "aGk="})[0], 200)
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/db/table/delete", {"table": "t1"})[0], 200)
+
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/graph/triples", {"triples": [{"subject": "甲", "relation": "负责"}]})[0], 400)
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/graph/triples", {"triples": [{"subject": "甲", "relation": "负责", "object": "乙"}]})[0], 200)
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/graph/entity/delete", {"entity": "甲"})[0], 200)
+        self.assertEqual(self.store.recent_audit(1)[0]["action"], "删除图谱实体")
+
+        status, audit = self.call("GET", "/api/workspaces/alpha/audit?limit=5")
+        self.assertEqual((status, audit["items"][0]["action"]), (200, "kb_upload"))
+        self.assertEqual(self.engine.material_query, ("/admin/audit", {"workspace": ["alpha"], "limit": ["5"]}))
 
     def test_an_older_engine_is_reported_as_such(self):
         self.signIn()

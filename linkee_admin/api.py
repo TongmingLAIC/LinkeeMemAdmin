@@ -20,7 +20,7 @@ from linkee_admin.store import ROLES
 if TYPE_CHECKING:
     from linkee_admin.app import Handler
 
-MAX_BODY = 512 * 1024
+MAX_BODY = 30 * 1024 * 1024
 TEAM_ACTOR = "@team"
 WORKSPACE_ROUTE = re.compile(r"^/api/workspaces/([^/]+)(?:/(.*))?$")
 # 记忆服务 /admin 下的只读汇总接口，页面按维度取数。
@@ -454,6 +454,9 @@ def _library_action(parts: list[str], method: str) -> bool:
         ("events", "GET"), ("event", "GET"),
         ("records", "GET"), ("records/archive", "POST"), ("shares", "GET"),
         ("shares/approve", "POST"), ("shares/reject", "POST"),
+        ("kb/document", "GET"), ("kb/upload", "POST"), ("kb/document/update", "POST"), ("kb/document/delete", "POST"),
+        ("db/rows", "GET"), ("db/rows", "POST"), ("db/upload", "POST"), ("db/table/delete", "POST"),
+        ("graph/triples", "POST"), ("graph/triples/delete", "POST"), ("graph/entity/delete", "POST"), ("audit", "GET"),
     }:
         return True
     if parts == ["settings"]:
@@ -461,6 +464,93 @@ def _library_action(parts: list[str], method: str) -> bool:
     return method == "POST" and len(parts) == 3 and (parts[0], parts[2]) in {
         ("experiences", "rollback"), ("memories", "pin"),
     }
+
+
+MATERIAL_ACTIONS = {
+    "kb/upload": "上传文档", "kb/document/update": "更新文档", "kb/document/delete": "删除文档",
+    "db/upload": "上传数据表", "db/rows": "编辑数据行", "db/table/delete": "删除数据表",
+    "graph/triples": "写入图谱关系", "graph/triples/delete": "删除图谱关系", "graph/entity/delete": "删除图谱实体",
+}
+
+
+def _material_payload(resource: str, body: dict[str, Any]) -> dict[str, Any]:
+    """资料写接口的请求体：只放行这几个接口用到的字段，缺什么、类型不对在平台这层直接说清楚。"""
+    if resource in {"kb/upload", "db/upload"}:
+        payload: dict[str, Any] = {"filename": _text(body, "filename")}
+        content = body.get("contentBase64") or body.get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise ApiError(400, "缺少文件内容 contentBase64")
+        payload["contentBase64"] = content
+        if resource == "db/upload":
+            if "table" in body and body["table"] is not None:
+                payload["table"] = _text(body, "table")
+            if_exists = _text(body, "if_exists", required=False) or "append"
+            if if_exists not in {"append", "replace", "fail"}:
+                raise ApiError(400, "if_exists 只能是 append、replace 或 fail")
+            payload["if_exists"] = if_exists
+        layer = _text(body, "layer", required=False) or "team"
+        if layer not in {"team", "member"}:
+            raise ApiError(400, "layer 只能是 team 或 member")
+        payload["layer"] = layer
+        if "project" in body and body["project"] is not None:
+            payload["project"] = _text(body, "project", required=False)
+        return payload
+    if resource == "kb/document/update":
+        return {"source": _text(body, "source"), "text": _text(body, "text", strip=False)}
+    if resource == "kb/document/delete":
+        return {"source": _text(body, "source")}
+    if resource == "db/rows":
+        action = _text(body, "action")
+        if action not in {"insert", "update", "delete"}:
+            raise ApiError(400, "action 只能是 insert、update 或 delete")
+        payload = {"table": _text(body, "table"), "action": action}
+        if action == "insert":
+            records = body.get("records")
+            if not isinstance(records, list) or not records or not all(isinstance(item, dict) for item in records):
+                raise ApiError(400, "请提交要插入的记录列表 records")
+            payload["records"] = records
+        else:
+            rowid = body.get("rowid")
+            if type(rowid) is not int:
+                raise ApiError(400, "rowid 要是整数")
+            payload["rowid"] = rowid
+            if action == "update":
+                values = body.get("values")
+                if not isinstance(values, dict) or not values:
+                    raise ApiError(400, "请提交要修改的列 values")
+                payload["values"] = values
+        return payload
+    if resource == "db/table/delete":
+        return {"table": _text(body, "table")}
+    if resource == "graph/triples":
+        triples = body.get("triples")
+        if not isinstance(triples, list) or not triples or not all(isinstance(item, dict) for item in triples):
+            raise ApiError(400, "请提交要写入的三元组列表 triples")
+        for item in triples:
+            for key in ("subject", "relation", "object"):
+                value = item.get(key)
+                if not isinstance(value, str) or not value.strip():
+                    raise ApiError(400, f"每条三元组都要有 {key}")
+        return {"triples": triples}
+    if resource == "graph/triples/delete":
+        return {"memoryId": _text(body, "memoryId")}
+    return {"entity": _text(body, "entity")}
+
+
+def _material_target(resource: str, payload: dict[str, Any]) -> str:
+    if resource in {"kb/upload", "db/upload"}:
+        return str(payload.get("filename") or "")
+    if resource in {"kb/document/update", "kb/document/delete"}:
+        return str(payload.get("source") or "")
+    if resource == "db/table/delete":
+        return str(payload.get("table") or "")
+    if resource == "db/rows":
+        return f"{payload.get('table', '')}/{payload.get('action', '')}"
+    if resource == "graph/triples":
+        return f"{len(payload.get('triples') or [])} 条"
+    if resource == "graph/triples/delete":
+        return str(payload.get("memoryId") or "")
+    return str(payload.get("entity") or "")
 
 
 def _library_route(
@@ -484,6 +574,7 @@ def _library_route(
     project_feature = parts[0] in {"terms", "projects", "private-audit"}
     if project_feature and not _supports(version, (0, 2, 0)):
         raise ApiError(409, "此操作需要 LinkeeMem 0.2.0 或以上版本")
+    material_feature = resource in MATERIAL_ACTIONS or resource in {"kb/document", "db/rows", "audit"}
     if not _supports(version, (0, 1, 2)):
         raise ApiError(409, "此操作需要 LinkeeMem 0.1.2 或以上版本，请检查记忆服务连接")
     status = engine.status()
@@ -513,6 +604,23 @@ def _library_route(
         result = engine.library_resource(method, resource, name, payload, query=filters)
         if method == "POST" or resource == "departures/export":
             app.store.audit(operator, "资料治理 " + resource, name)
+        return 200, result
+    if material_feature:
+        if not _supports(version, (0, 7, 0)):
+            raise ApiError(409, "资料上传与编辑需要 LinkeeMem 0.7.0 或以上版本")
+        if resource == "audit":
+            params = {"limit": _query_text(query, "limit")} if _query_text(query, "limit") else {}
+            return 200, engine.library_resource(method, resource, name, {}, query=params)
+        if method == "GET":
+            keys = ("source", "name") if resource == "kb/document" else ("table", "limit", "offset")
+            params = {key: _query_text(query, key) for key in keys if _query_text(query, key)}
+            if resource == "db/rows" and not params.get("table"):
+                raise ApiError(400, "缺少 table")
+            return 200, engine.library_resource(method, resource, name, {}, query=params)
+        payload = _material_payload(resource, body)
+        result = engine.library_resource(method, resource, name, payload)
+        target = _material_target(resource, payload)
+        app.store.audit(operator, MATERIAL_ACTIONS[resource], f"{name} · {target}" if target else name)
         return 200, result
     if event_feature:
         keys = ("cursor", "between") if resource == "events" else ("id", "key", "cursor")
@@ -740,6 +848,7 @@ def _engine_status(handler: "Handler", *, include_version: bool = True) -> dict[
             "governanceControls": _supports(version, (0, 6, 0)),
             "eventControls": _supports(version, (0, 5, 0)),
             "recordControls": _supports(version, (0, 4, 0)),
+            "materialControls": _supports(version, (0, 7, 0)),
             "personalExperiences": _supports(version, (0, 1, 1)),
             "profile": profile,
             "grants": 0,
@@ -762,6 +871,7 @@ def _engine_status(handler: "Handler", *, include_version: bool = True) -> dict[
         "crossControls": _supports(version, (0, 3, 0)),
         "eventControls": _supports(version, (0, 5, 0)),
         "recordControls": _supports(version, (0, 4, 0)),
+        "materialControls": _supports(version, (0, 7, 0)),
         "profile": profile,
         "grants": len(policy.get("grants") or []),
         "revoked": len(policy.get("revoked") or []),
