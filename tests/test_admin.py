@@ -165,7 +165,8 @@ class EngineHandler(BaseHTTPRequestHandler):
             self.server.last_memories_query = parse_qs(parsed.query)
             self._json({"items": [{"id": "m-1", "layer": "team", "person": "admin", "excerpt": "周会在周一", "recordStatus": "active"}]})
             return
-        if path in {"/admin/kb/document", "/admin/db/rows", "/admin/audit"}:
+        if path in {"/admin/kb/document", "/admin/db/rows", "/admin/audit", "/admin/kb/versions",
+                    "/admin/recycle", "/admin/materials/pending"}:
             query = parse_qs(parsed.query)
             self.server.material_query = (path, query)
             if path == "/admin/kb/document":
@@ -173,6 +174,12 @@ class EngineHandler(BaseHTTPRequestHandler):
                             "chunks": [], "text": "海星计划", "layer": "team", "person": "admin", "project": "", "updatedAt": ""})
             elif path == "/admin/db/rows":
                 self._json({"table": query.get("table", [""])[0], "columns": ["name"], "rows": [{"_rowid": 1, "name": "甲"}], "truncated": False})
+            elif path == "/admin/kb/versions":
+                self._json({"workspace": "alpha", "source": query.get("source", [""])[0], "versions": []})
+            elif path == "/admin/recycle":
+                self._json({"workspace": query.get("workspace", [""])[0], "items": []})
+            elif path == "/admin/materials/pending":
+                self._json({"workspace": query.get("workspace", [""])[0], "items": []})
             else:
                 self._json({"workspace": query.get("workspace", [""])[0], "items": [{"id": 1, "at": "2026-01-01T00:00:00+00:00",
                                                                                      "operator": "admin", "action": "kb_upload",
@@ -1144,6 +1151,49 @@ class ApiFlowTests(unittest.TestCase):
         status, audit = self.call("GET", "/api/workspaces/alpha/audit?limit=5")
         self.assertEqual((status, audit["items"][0]["action"]), (200, "kb_upload"))
         self.assertEqual(self.engine.material_query, ("/admin/audit", {"workspace": ["alpha"], "limit": ["5"]}))
+
+    def test_material_undo_versions_recycle_merge_and_pending_routes(self):
+        self.signIn()
+        self.call("POST", "/api/workspaces", {"name": "alpha"})
+        self.engine.version = "0.7.0"
+
+        status, versions = self.call("GET", "/api/workspaces/alpha/kb/versions?source=a.md")
+        self.assertEqual((status, versions["source"]), (200, "a.md"))
+        self.assertEqual(self.engine.material_query, ("/admin/kb/versions", {"workspace": ["alpha"], "source": ["a.md"]}))
+        self.assertEqual(self.call("GET", "/api/workspaces/alpha/kb/versions")[0], 400)
+        status, recycle = self.call("GET", "/api/workspaces/alpha/recycle")
+        self.assertEqual((status, recycle["items"]), (200, []))
+        self.assertEqual(self.engine.material_query, ("/admin/recycle", {"workspace": ["alpha"]}))
+        status, pending = self.call("GET", "/api/workspaces/alpha/materials/pending?state=all")
+        self.assertEqual((status, pending["items"]), (200, []))
+        self.assertEqual(self.engine.material_query, ("/admin/materials/pending", {"workspace": ["alpha"], "state": ["all"]}))
+        self.assertEqual(self.call("GET", "/api/workspaces/alpha/materials/pending?state=bad")[0], 400)
+
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/audit/undo", {"auditId": "x"})[0], 400)
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/audit/undo", {"auditId": 3})[0], 200)
+        self.assertEqual(self.engine.calls[-1], ("/admin/audit/undo", {"workspace": "alpha", "auditId": 3}))
+        self.assertEqual(self.store.recent_audit(1)[0]["action"], "撤销资料变更")
+        self.assertEqual(self.store.recent_audit(1)[0]["detail"], "alpha · 审计 #3")
+
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/materials/approve", {})[0], 400)
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/materials/approve", {"id": 7})[0], 200)
+        self.assertEqual(self.engine.calls[-1], ("/admin/materials/approve", {"workspace": "alpha", "id": 7}))
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/materials/reject", {"id": 8, "reason": "来源不明"})[0], 200)
+        self.assertEqual(self.engine.calls[-1], ("/admin/materials/reject", {"workspace": "alpha", "id": 8, "reason": "来源不明"}))
+
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/graph/entity/merge", {"source": "甲"})[0], 400)
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/graph/entity/merge", {"source": "甲", "target": "甲"})[0], 400)
+        self.assertEqual(self.call("POST", "/api/workspaces/alpha/graph/entity/merge", {"from": "甲", "into": "乙"})[0], 200)
+        self.assertEqual(self.engine.calls[-1], ("/admin/graph/entity/merge", {"workspace": "alpha", "source": "甲", "target": "乙"}))
+        self.assertEqual(self.store.recent_audit(1)[0]["action"], "合并图谱实体")
+        self.assertEqual(self.store.recent_audit(1)[0]["detail"], "alpha · 甲→乙")
+
+        status, approved = self.call("POST", "/api/workspaces/alpha/team-proposals/x/approve", {"content": "改过的正文"})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.engine.calls[-1][1].get("content"), "改过的正文")
+        status, plain = self.call("POST", "/api/workspaces/alpha/team-proposals/x/approve", {})
+        self.assertEqual(status, 200)
+        self.assertNotIn("content", self.engine.calls[-1][1])
 
     def test_an_older_engine_is_reported_as_such(self):
         self.signIn()

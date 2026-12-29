@@ -398,6 +398,7 @@ def _workspace_route(
             valid_from=_text(body, "validFrom", required=False),
             valid_to=_text(body, "validTo", required=False),
             audience=audience,
+            content=_text(body, "content", required=False, strip=False),
         )
         store.audit(operator, "通过团队提案", f"{name}/{parts[1]}" + (f"，替换 {approved.get('superseded')}" if approved.get("superseded") else "")
                     + (f"，受众 {_audience_label(audience)}" if audience else ""))
@@ -455,8 +456,11 @@ def _library_action(parts: list[str], method: str) -> bool:
         ("records", "GET"), ("records/archive", "POST"), ("shares", "GET"),
         ("shares/approve", "POST"), ("shares/reject", "POST"),
         ("kb/document", "GET"), ("kb/upload", "POST"), ("kb/document/update", "POST"), ("kb/document/delete", "POST"),
+        ("kb/versions", "GET"),
         ("db/rows", "GET"), ("db/rows", "POST"), ("db/upload", "POST"), ("db/table/delete", "POST"),
-        ("graph/triples", "POST"), ("graph/triples/delete", "POST"), ("graph/entity/delete", "POST"), ("audit", "GET"),
+        ("graph/triples", "POST"), ("graph/triples/delete", "POST"), ("graph/entity/delete", "POST"),
+        ("graph/entity/merge", "POST"), ("audit", "GET"), ("audit/undo", "POST"), ("recycle", "GET"),
+        ("materials/pending", "GET"), ("materials/approve", "POST"), ("materials/reject", "POST"),
     }:
         return True
     if parts == ["settings"]:
@@ -470,7 +474,10 @@ MATERIAL_ACTIONS = {
     "kb/upload": "上传文档", "kb/document/update": "更新文档", "kb/document/delete": "删除文档",
     "db/upload": "上传数据表", "db/rows": "编辑数据行", "db/table/delete": "删除数据表",
     "graph/triples": "写入图谱关系", "graph/triples/delete": "删除图谱关系", "graph/entity/delete": "删除图谱实体",
+    "graph/entity/merge": "合并图谱实体", "audit/undo": "撤销资料变更",
+    "materials/approve": "通过待审资料", "materials/reject": "驳回待审资料",
 }
+MATERIAL_READS = {"kb/document", "db/rows", "audit", "kb/versions", "recycle", "materials/pending"}
 
 
 def _material_payload(resource: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -534,6 +541,31 @@ def _material_payload(resource: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"triples": triples}
     if resource == "graph/triples/delete":
         return {"memoryId": _text(body, "memoryId")}
+    if resource == "graph/entity/merge":
+        source = _text(body, "source", required=False) or _text(body, "from", required=False)
+        target = _text(body, "target", required=False) or _text(body, "into", required=False)
+        if not source or not target:
+            raise ApiError(400, "请提供要合并的两个实体 source 和 target")
+        if source == target:
+            raise ApiError(400, "不能把实体合并到自己")
+        return {"source": source, "target": target}
+    if resource == "audit/undo":
+        audit_id = body.get("auditId")
+        if isinstance(audit_id, str) and audit_id.strip().isdigit():
+            audit_id = int(audit_id.strip())
+        if type(audit_id) is not int:
+            raise ApiError(400, "auditId 要是整数")
+        return {"auditId": audit_id}
+    if resource in {"materials/approve", "materials/reject"}:
+        pending_id = body.get("id")
+        if isinstance(pending_id, str) and pending_id.strip().isdigit():
+            pending_id = int(pending_id.strip())
+        if type(pending_id) is not int:
+            raise ApiError(400, "待审资料编号 id 要是整数")
+        payload = {"id": pending_id}
+        if resource == "materials/reject":
+            payload["reason"] = _text(body, "reason", required=False)
+        return payload
     return {"entity": _text(body, "entity")}
 
 
@@ -550,6 +582,12 @@ def _material_target(resource: str, payload: dict[str, Any]) -> str:
         return f"{len(payload.get('triples') or [])} 条"
     if resource == "graph/triples/delete":
         return str(payload.get("memoryId") or "")
+    if resource == "graph/entity/merge":
+        return f"{payload.get('source', '')}→{payload.get('target', '')}"
+    if resource == "audit/undo":
+        return f"审计 #{payload.get('auditId', '')}"
+    if resource in {"materials/approve", "materials/reject"}:
+        return f"待审 #{payload.get('id', '')}"
     return str(payload.get("entity") or "")
 
 
@@ -574,7 +612,7 @@ def _library_route(
     project_feature = parts[0] in {"terms", "projects", "private-audit"}
     if project_feature and not _supports(version, (0, 2, 0)):
         raise ApiError(409, "此操作需要 LinkeeMem 0.2.0 或以上版本")
-    material_feature = resource in MATERIAL_ACTIONS or resource in {"kb/document", "db/rows", "audit"}
+    material_feature = resource in MATERIAL_ACTIONS or resource in MATERIAL_READS
     if not _supports(version, (0, 1, 2)):
         raise ApiError(409, "此操作需要 LinkeeMem 0.1.2 或以上版本，请检查记忆服务连接")
     status = engine.status()
@@ -611,11 +649,20 @@ def _library_route(
         if resource == "audit":
             params = {"limit": _query_text(query, "limit")} if _query_text(query, "limit") else {}
             return 200, engine.library_resource(method, resource, name, {}, query=params)
+        if resource == "recycle":
+            return 200, engine.library_resource("GET", resource, name, {}, query={})
+        if resource == "materials/pending":
+            state = _query_text(query, "state") or "pending"
+            if state not in {"pending", "approved", "rejected", "all"}:
+                raise ApiError(400, "state 只能是 pending、approved、rejected 或 all")
+            return 200, engine.library_resource("GET", resource, name, {}, query={"state": state})
         if method == "GET":
-            keys = ("source", "name") if resource == "kb/document" else ("table", "limit", "offset")
+            keys = ("source", "name") if resource in {"kb/document", "kb/versions"} else ("table", "limit", "offset")
             params = {key: _query_text(query, key) for key in keys if _query_text(query, key)}
             if resource == "db/rows" and not params.get("table"):
                 raise ApiError(400, "缺少 table")
+            if resource == "kb/versions" and not (params.get("source") or params.get("name")):
+                raise ApiError(400, "缺少 source")
             return 200, engine.library_resource(method, resource, name, {}, query=params)
         payload = _material_payload(resource, body)
         result = engine.library_resource(method, resource, name, payload)

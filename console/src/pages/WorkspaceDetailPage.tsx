@@ -438,6 +438,7 @@ function TeamProposalsTab({ base, active, members, groups }: { base: string; act
   const [approving, setApproving] = useState<TeamProposal>();
   const [rejecting, setRejecting] = useState<TeamProposal>();
   const [supersedes, setSupersedes] = useState("");
+  const [content, setContent] = useState("");
   const [validFrom, setValidFrom] = useState("");
   const [validTo, setValidTo] = useState("");
   const [reason, setReason] = useState("");
@@ -450,6 +451,7 @@ function TeamProposalsTab({ base, active, members, groups }: { base: string; act
   const items = list.data?.items ?? [];
   const approve = useWrite((proposal: TeamProposal) => send<{ superseded?: string; audience?: Audience }>("POST", `${base}/team-proposals/${encodeURIComponent(proposal.id)}/approve`,
     { supersedes: supersedes.trim(), validFrom: validFrom.trim(), validTo: validTo.trim(),
+      content: content.trim() && content.trim() !== proposal.content.trim() ? content : undefined,
       audience: audienceMode === "team" ? undefined : { persons: audienceMode === "persons" ? audiencePersons : [], groups: audienceMode === "groups" ? audienceGroups : [] } }),
     result => {
       const scope = audienceText(result?.audience);
@@ -468,6 +470,7 @@ function TeamProposalsTab({ base, active, members, groups }: { base: string; act
       : "已忽略这个视角，正文不变", () => setMerging(undefined));
   const openApprove = (proposal: TeamProposal) => {
     setApproving(proposal); setSupersedes(proposal.suggestedSupersedes || proposal.conflicts[0] || ""); setValidFrom(""); setValidTo("");
+    setContent(proposal.content);
     // 只有一个人的依据时，默认不放进全团队：先限定给依据里的人，管理员可以改成全团队或小组。
     const source = proposal.people.filter(person => members.some(member => member.person === person));
     if (proposal.singleSource && source.length) { setAudienceMode("persons"); setAudiencePersons(source); } else { setAudienceMode("team"); setAudiencePersons([]); }
@@ -529,7 +532,11 @@ function TeamProposalsTab({ base, active, members, groups }: { base: string; act
     <Modal title="通过团队提案" open={!!approving} onCancel={() => setApproving(undefined)} okText="通过" cancelText="取消"
       confirmLoading={approve.isPending} onOk={() => approving && approve.mutate(approving)} destroyOnHidden>
       {approving && <>
-        <Typography.Paragraph style={{ whiteSpace: "pre-wrap" }}>{approving.content}</Typography.Paragraph>
+        <Form layout="vertical" requiredMark={false}>
+          <Form.Item label="正文" extra="可以直接修改后再通过；通过后用的是改过的正文">
+            <Input.TextArea autoSize={{ minRows: 3, maxRows: 10 }} value={content} onChange={event => setContent(event.target.value)} />
+          </Form.Item>
+        </Form>
         {approving.conflicts.length > 0 && <Alert type="warning" showIcon style={{ marginBottom: 12 }}
           message={`这条候选与已有团队记忆冲突（${approving.conflicts.join("、")}），必须选一条旧记忆替换后才能通过。`} />}
         {approving.singleSource && <Alert type="warning" showIcon style={{ marginBottom: 12 }}

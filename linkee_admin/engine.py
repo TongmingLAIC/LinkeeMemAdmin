@@ -57,9 +57,10 @@ class EngineClient:
     ) -> dict[str, Any]:
         if resource not in GOVERNANCE_GET | GOVERNANCE_POST and resource not in {"projects", "terms", "terms/import", "terms/delete", "private-audit",
                             "records", "records/archive", "shares", "shares/approve", "shares/reject", "events", "event",
-                            "kb/upload", "kb/document", "kb/document/update", "kb/document/delete",
+                            "kb/upload", "kb/document", "kb/document/update", "kb/document/delete", "kb/versions",
                             "db/upload", "db/rows", "db/table/delete", "graph/triples", "graph/triples/delete",
-                            "graph/entity/delete", "audit"}:
+                            "graph/entity/delete", "graph/entity/merge", "audit", "audit/undo", "recycle",
+                            "materials/pending", "materials/approve", "materials/reject"}:
             raise ValueError("不支持的管理接口")
         if method == "GET":
             params = {**(query or {}), "workspace": [workspace]}
@@ -118,15 +119,19 @@ class EngineClient:
     def approve_proposal(
         self, workspace: str, item_id: str, *, supersedes: str = "", valid_from: str = "", valid_to: str = "",
         audience: dict[str, list[str]] | None = None,
+        content: str = "",
     ) -> dict[str, Any]:
         """通过一条团队记忆候选。有冲突时必须给出 supersedes 替换哪条旧记忆。
 
         audience 给出这条记忆面向哪些人（persons）或小组（groups）；不传表示面向全团队。
+        content 非空且与原候选不同时，先改正文再通过（审核行内编辑）。
         """
         payload: dict[str, Any] = {"workspace": workspace, "id": item_id, "supersedes": supersedes,
                                    "validFrom": valid_from, "validTo": valid_to}
         if audience is not None:
             payload["audience"] = audience
+        if content.strip():
+            payload["content"] = content
         return self._send("POST", "/admin/team-proposals/approve", payload)
 
     def reject_proposal(self, workspace: str, item_id: str, reason: str = "") -> dict[str, Any]:

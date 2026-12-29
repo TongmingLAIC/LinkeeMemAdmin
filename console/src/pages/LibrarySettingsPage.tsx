@@ -65,5 +65,15 @@ export function LibrarySettingsPage({ base, eventControls }: { base: string; eve
           onChange={value => save.mutate({ "recall.project_default": value })} />
       </Space>
     </div>}
+    {typeof settings.data?.settings["materials.review"] === "boolean" && <div style={{ marginTop: 16 }}>
+      <Space>
+        <label htmlFor="materials-review">成员上传资料先审核</label>
+        <Switch id="materials-review" checked={settings.data.settings["materials.review"]} disabled={save.isPending}
+          onChange={value => save.mutate({ "materials.review": value })} />
+      </Space>
+      <Typography.Paragraph type="secondary" style={{ marginTop: 4 }}>
+        打开后，非管理员上传的文档和数据表进入“变更记录”的待审资料，管理员通过后才导入并可检索；管理员上传直接生效。
+      </Typography.Paragraph>
+    </div>}
   </div>;
 }

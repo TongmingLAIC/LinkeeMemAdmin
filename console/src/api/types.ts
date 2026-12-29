@@ -12,7 +12,7 @@ export interface EngineStatus {
 
 export type RecallInclude = "memory" | "records" | "events" | "evidence";
 export interface LibrarySettings {
-  workspace: string; settings: { "recall.layer_quota": number; "recall.include"?: RecallInclude[]; "terms.protect"?: boolean; "recall.project_default"?: "current" | "all" }; ignored: string[]; configured?: string[];
+  workspace: string; settings: { "recall.layer_quota": number; "recall.include"?: RecallInclude[]; "terms.protect"?: boolean; "recall.project_default"?: "current" | "all"; "materials.review"?: boolean }; ignored: string[]; configured?: string[];
 }
 
 export interface WorkspaceSummary {
@@ -211,9 +211,27 @@ export interface KbDocumentDetail {
 export interface DbRowsView {
   table: string; columns: string[]; rows: (Record<string, unknown> & { _rowid: number })[]; truncated: boolean;
 }
-/** 管理端资料写操作的审计（上传、编辑、删除）。 */
-export interface MaterialAuditEntry { id: number; at: string; operator: string; action: string; target: string; detail: string }
+/** 管理端资料写操作的审计（上传、编辑、删除、撤销）。 */
+export interface MaterialAuditEntry {
+  id: number; at: string; operator: string; action: string; target: string; detail: string;
+  undone?: boolean; undoOf?: number | null; hasSnapshot?: boolean; undoable?: boolean;
+}
 export interface MaterialAuditView { workspace: string; items: MaterialAuditEntry[] }
+/** 一份文档的变更历史（/admin/kb/versions）。undoable 的版本可以按审计编号撤销或恢复。 */
+export interface KbVersion {
+  id: number; at: string; operator: string; action: string; undone: boolean; undoOf: number | null;
+  chars: number | null; preview: string; undoable: boolean;
+}
+export interface KbVersionsView { workspace: string; source: string; versions: KbVersion[] }
+/** 回收站里的一条：被删的文档或整张表，撤销对应审计编号即可恢复。 */
+export interface RecycleItem { id: number; at: string; operator: string; kind: "kb" | "db"; name: string; chars?: number; rows?: number }
+export interface RecycleView { workspace: string; items: RecycleItem[] }
+/** 待审资料（库开启 materials.review 后非管理员的上传先进这里）。 */
+export interface PendingMaterial {
+  id: number; at: string; person: string; kind: "kb" | "db"; filename: string; status: string;
+  reviewer: string | null; reviewedAt: string | null; result: string | null; reason: string | null;
+}
+export interface PendingMaterialsView { workspace: string; items: PendingMaterial[] }
 /** 整张图里的一个实体和一条关系：只有画图要用的字段，不带属性。 */
 export interface WholeNode { id: string; label: string; type: string }
 export interface WholeEdge { source: string; target: string; relation: string; weight: number }

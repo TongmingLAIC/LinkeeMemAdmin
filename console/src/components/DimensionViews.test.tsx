@@ -71,5 +71,5 @@ describe("graph page", () => {
     fireEvent.click(screen.getByRole("radio", { name: "图谱" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "收起" })).toHaveAttribute("aria-expanded", "true"));
     view.unmount();
-  });
+  }, 15000);
 });

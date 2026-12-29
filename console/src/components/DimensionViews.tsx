@@ -2,12 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Alert, App, Button, Collapse, Descriptions, Empty, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Space, Statistic, Switch, Table, Tag, Typography, Upload } from "antd";
 import { ApiError, api, send } from "../api/client";
-import { deviceTypeLabel, type DbRowsView, type DbView, type DeviceItem, type DevicesView, type DreamView, type EvolutionView, type GraphEdge, type GraphNode, type GraphView, type KbDocumentDetail, type KbView, type MaterialItem, type MaterialsView, type RequestTraceItem, type RequestTraceView, type ShortcutsView, type SkillsView } from "../api/types";
+import { deviceTypeLabel, type DbRowsView, type DbView, type DeviceItem, type DevicesView, type DreamView, type EvolutionView, type GraphEdge, type GraphNode, type GraphView, type KbDocumentDetail, type KbVersion, type KbVersionsView, type KbView, type MaterialAuditView, type MaterialItem, type MaterialsView, type PendingMaterial, type PendingMaterialsView, type RecycleView, type RequestTraceItem, type RequestTraceView, type ShortcutsView, type SkillsView } from "../api/types";
 import { textWidth, typeColors } from "./graphLayout";
 import { WholeGraphCard } from "./WholeGraph";
 import { errorText, formatTime, LoadError, Mono, relativeTime, useAdmin, useSession } from "./common";
 
-const SECTIONS = [["devices", "接入设备"], ["kb", "知识库"], ["db", "数据表"], ["graph", "图谱"], ["shortcuts", "常用语与沉淀"], ["skills", "技能"], ["materials", "来源资料"], ["requests", "请求追踪"]];
+const SECTIONS = [["devices", "接入设备"], ["kb", "知识库"], ["db", "数据表"], ["graph", "图谱"], ["shortcuts", "常用语与沉淀"], ["skills", "技能"], ["materials", "来源资料"], ["changes", "变更记录"], ["requests", "请求追踪"]];
 const PROVIDERS: Record<string, string> = { keyword: "关键词", chroma: "向量（Chroma）", lancedb: "向量（LanceDB）" };
 const FILE_KINDS: Record<string, string> = { docs: "资料", chunks: "分块", triplets: "三元组", tables: "数据", images: "图片" };
 type GraphAround = NonNullable<GraphView["around"]>;
@@ -17,6 +17,13 @@ function fmtSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1048576).toFixed(1)} MB`;
+}
+
+/** 审计、历史版本和待审队列的时间是 ISO 字符串，统一显示成本地时间。 */
+function formatIso(value?: string | null) {
+  if (!value) return "—";
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? value : formatTime(ms / 1000);
 }
 
 /** 把要上传的文件读成 base64（不带 data URL 前缀）。 */
@@ -52,6 +59,7 @@ export function DimensionViews({ base }: { base: string }) {
     {section === "shortcuts" ? <ShortcutsSection base={base} /> : null}
     {section === "skills" ? <SkillsSection base={base} /> : null}
     {section === "materials" ? <MaterialsSection base={base} /> : null}
+    {section === "changes" ? <ChangesSection base={base} /> : null}
     {section === "requests" ? <RequestsSection base={base} /> : null}
   </div>;
 }
@@ -94,33 +102,51 @@ function DevicesSection({ base }: { base: string }) {
   </>;
 }
 
+const UPLOAD_BATCH = 50;
+type UploadItem = { file: File; status: "waiting" | "uploading" | "done" | "error"; error?: string };
+
 function KbSection({ base }: { base: string }) {
   const { message } = App.useApp();
   const view = useAdmin<KbView>(`view-kb-${base}`, `${base}/view/kb`, { retry: false });
   const data = view.data;
   const files = data ? [...data.documents].sort((a, b) => a.path.localeCompare(b.path)) : [];
   const refresh = () => void view.refetch();
-  const [upload, setUpload] = useState<{ file?: File; layer: "team" | "member"; project: string }>();
+  const [upload, setUpload] = useState<{ files: File[]; layer: "team" | "member"; project: string }>();
+  const [queue, setQueue] = useState<UploadItem[]>();
   const [editing, setEditing] = useState<{ source: string; text: string; loading: boolean }>();
+  const [versions, setVersions] = useState<{ source: string; loading: boolean; items: KbVersion[] }>();
   const [busy, setBusy] = useState(false);
-  const submitUpload = async () => {
-    if (!upload?.file) {
+  const runQueue = async (items: UploadItem[], layer: "team" | "member", project: string) => {
+    setBusy(true);
+    const next = items.map(item => ({ ...item }));
+    for (let index = 0; index < next.length; index += 1) {
+      if (next[index].status === "done") continue;
+      next[index] = { ...next[index], status: "uploading", error: undefined };
+      setQueue([...next]);
+      try {
+        const contentBase64 = await readBase64(next[index].file);
+        await send("POST", `${base}/kb/upload`, { filename: next[index].file.name, contentBase64, layer, project: project.trim() });
+        next[index] = { ...next[index], status: "done" };
+      } catch (cause) {
+        next[index] = { ...next[index], status: "error", error: errorText(cause, "上传失败") };
+      }
+      setQueue([...next]);
+    }
+    setBusy(false);
+    refresh();
+    const failed = next.filter(item => item.status === "error").length;
+    if (failed) message.warning(`上传完成，${failed} 个失败，可重试`);
+    else message.success(`已上传 ${next.length} 个文件`);
+  };
+  const closeUpload = () => { setUpload(undefined); setQueue(undefined); };
+  const submitUpload = () => {
+    if (!upload?.files.length) {
       message.warning("请先选择要上传的文件");
       return;
     }
-    setBusy(true);
-    try {
-      const contentBase64 = await readBase64(upload.file);
-      const result = await send<{ source: string }>("POST", `${base}/kb/upload`,
-        { filename: upload.file.name, contentBase64, layer: upload.layer, project: upload.project.trim() });
-      message.success(`已上传 ${result.source || upload.file.name}`);
-      setUpload(undefined);
-      refresh();
-    } catch (cause) {
-      message.error(errorText(cause, "上传失败"));
-    } finally {
-      setBusy(false);
-    }
+    const items: UploadItem[] = upload.files.map(file => ({ file, status: "waiting" }));
+    setQueue(items);
+    void runQueue(items, upload.layer, upload.project);
   };
   const openEdit = async (source: string) => {
     setEditing({ source, text: "", loading: true });
@@ -149,10 +175,30 @@ function KbSection({ base }: { base: string }) {
   const remove = async (source: string) => {
     try {
       await send("POST", `${base}/kb/document/delete`, { source });
-      message.success("已删除文档");
+      message.success("已删除文档，可在变更记录里恢复");
       refresh();
     } catch (cause) {
       message.error(errorText(cause, "删除失败"));
+    }
+  };
+  const openVersions = async (source: string) => {
+    setVersions({ source, loading: true, items: [] });
+    try {
+      const result = await api<KbVersionsView>(`${base}/kb/versions?source=${encodeURIComponent(source)}`);
+      setVersions({ source, loading: false, items: result.versions });
+    } catch (cause) {
+      message.error(errorText(cause, "读取历史失败"));
+      setVersions(undefined);
+    }
+  };
+  const undoVersion = async (version: KbVersion) => {
+    try {
+      await send("POST", `${base}/audit/undo`, { auditId: version.id });
+      message.success("已撤销这一步，文档回到之前的样子");
+      setVersions(undefined);
+      refresh();
+    } catch (cause) {
+      message.error(errorText(cause, "撤销失败"));
     }
   };
   return <>
@@ -164,7 +210,7 @@ function KbSection({ base }: { base: string }) {
         <Statistic title="索引" value={PROVIDERS[data.provider] || "未建索引"} />
       </div>
       <div className="panel-toolbar">
-        <Button size="small" type="primary" onClick={() => setUpload({ layer: "team", project: "" })}>上传文档</Button>
+        <Button size="small" type="primary" onClick={() => { setQueue(undefined); setUpload({ files: [], layer: "team", project: "" }); }}>上传文档</Button>
       </div>
       {data.reason ? <Alert type={data.available ? "info" : "warning"} showIcon message={data.reason} style={{ margin: "0 16px 12px" }} /> : null}
       <Table<KbView["documents"][number]> rowKey="path" size="small" pagination={files.length > 20 ? { pageSize: 20, hideOnSinglePage: true } : false}
@@ -173,37 +219,71 @@ function KbSection({ base }: { base: string }) {
           { title: "类别", dataIndex: "kind", width: 90, render: (kind: string) => <Tag bordered={false}>{FILE_KINDS[kind] || kind}</Tag> },
           { title: "路径", dataIndex: "path", render: (path: string) => <Mono>{path}</Mono> },
           { title: "大小", dataIndex: "size", width: 100, align: "right", render: (size: number) => fmtSize(size) },
-          { title: "操作", key: "actions", width: 130, render: (_, row) => <Space size={4}>
+          { title: "操作", key: "actions", width: 190, render: (_, row) => <Space size={4}>
             <Button type="link" size="small" onClick={() => void openEdit(row.path)}>编辑</Button>
+            <Button type="link" size="small" onClick={() => void openVersions(row.path)}>历史</Button>
             <Popconfirm title={`删除文档 ${row.path}？`} okText="删除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={() => void remove(row.path)}>
               <Button type="link" size="small" danger>删除</Button>
             </Popconfirm>
           </Space> },
         ]} />
-      <Modal title="上传文档" open={!!upload} onCancel={() => setUpload(undefined)} onOk={() => void submitUpload()} okText="上传"
-        cancelText="取消" confirmLoading={busy} destroyOnHidden>
+      <Modal title="上传文档" open={!!upload} onCancel={closeUpload} width={620} destroyOnHidden
+        footer={queue ? <Space>
+          {queue.some(item => item.status === "error") ? <Button onClick={() => upload && void runQueue(queue, upload.layer, upload.project)} disabled={busy}>重试失败</Button> : null}
+          <Button type="primary" onClick={closeUpload} disabled={busy}>{busy ? "上传中…" : "完成"}</Button>
+        </Space> : <Space>
+          <Button onClick={closeUpload}>取消</Button>
+          <Button type="primary" onClick={submitUpload}>上传</Button>
+        </Space>}>
         {upload && <>
-          <Upload.Dragger maxCount={1} accept=".txt,.md,.csv,.tsv,.json,.log,.pdf,.docx,.xlsx,.xlsm" beforeUpload={file => {
-            setUpload(current => current ? { ...current, file } : current);
-            return false;
-          }} onRemove={() => setUpload(current => current ? { ...current, file: undefined } : current)}>
-            <p>点击或拖入文件（文本、Markdown、PDF、Word、Excel，最大 20MB）</p>
-          </Upload.Dragger>
-          <Space wrap style={{ marginTop: 12 }}>
-            <label className="field">归属库
-              <Select size="small" value={upload.layer} style={{ width: 130 }} options={LAYER_OPTIONS}
-                onChange={layer => setUpload({ ...upload, layer })} />
-            </label>
-            <label className="field">项目
-              <Input size="small" value={upload.project} placeholder="留空表示不归项目" onChange={event => setUpload({ ...upload, project: event.target.value })} />
-            </label>
-          </Space>
+          {queue ? <Table<UploadItem> rowKey={(_, index) => String(index)} size="small" pagination={false} dataSource={queue}
+            columns={[
+              { title: "文件", render: (_, item) => item.file.name },
+              { title: "状态", width: 200, render: (_, item) => item.status === "done" ? <Tag color="success" bordered={false}>已上传</Tag>
+                : item.status === "uploading" ? <Tag color="processing" bordered={false}>上传中</Tag>
+                : item.status === "error" ? <Tag color="error" bordered={false} title={item.error}>失败</Tag>
+                : <Tag bordered={false}>等待</Tag> },
+              { title: "说明", render: (_, item) => item.status === "error" ? <Typography.Text type="danger">{item.error}</Typography.Text> : "" },
+            ]} /> : <>
+            <Upload.Dragger multiple showUploadList={false} accept=".txt,.md,.csv,.tsv,.json,.log,.pdf,.docx,.xlsx,.xlsm" beforeUpload={(_file, list) => {
+              if (list.length > UPLOAD_BATCH) message.warning(`一次最多上传 ${UPLOAD_BATCH} 个文件，只取前 ${UPLOAD_BATCH} 个`);
+              setUpload(current => current ? { ...current, files: list.slice(0, UPLOAD_BATCH) } : current);
+              return false;
+            }}>
+              <p>点击或拖入文件，可一次选多个（文本、Markdown、PDF、Word、Excel，单个最大 20MB，最多 {UPLOAD_BATCH} 个）</p>
+            </Upload.Dragger>
+            {upload.files.length ? <ul style={{ marginTop: 8, paddingLeft: 18 }}>{upload.files.map(file => <li key={`${file.name}-${file.size}`}>{file.name} <Typography.Text type="secondary">{fmtSize(file.size)}</Typography.Text></li>)}</ul> : null}
+            <Space wrap style={{ marginTop: 12 }}>
+              <label className="field">归属库
+                <Select size="small" value={upload.layer} style={{ width: 130 }} options={LAYER_OPTIONS}
+                  onChange={layer => setUpload({ ...upload, layer })} />
+              </label>
+              <label className="field">项目
+                <Input size="small" value={upload.project} placeholder="留空表示不归项目" onChange={event => setUpload({ ...upload, project: event.target.value })} />
+              </label>
+            </Space>
+          </>}
         </>}
       </Modal>
       <Modal title={`编辑文档：${editing?.source ?? ""}`} open={!!editing} onCancel={() => setEditing(undefined)} onOk={() => void saveEdit()}
         okText="保存" cancelText="取消" confirmLoading={busy} width={720} destroyOnHidden>
         {editing ? <Input.TextArea rows={16} value={editing.text} disabled={editing.loading}
           placeholder={editing.loading ? "正在读取文档…" : ""} onChange={event => setEditing({ ...editing, text: event.target.value })} /> : null}
+      </Modal>
+      <Modal title={`变更历史：${versions?.source ?? ""}`} open={!!versions} onCancel={() => setVersions(undefined)} footer={null} width={720} destroyOnHidden>
+        {versions ? <Table<KbVersion> rowKey="id" size="small" loading={versions.loading} pagination={false} dataSource={versions.items}
+          locale={{ emptyText: <Empty description="这份文档还没有变更记录" /> }}
+          columns={[
+            { title: "时间", dataIndex: "at", width: 180, render: (value: string) => formatIso(value) },
+            { title: "动作", dataIndex: "action", width: 120, render: (action: string) => <Tag bordered={false}>{action}</Tag> },
+            { title: "操作人", dataIndex: "operator", width: 100 },
+            { title: "内容", key: "preview", render: (_, row) => <span title={row.preview}>{row.chars != null ? `${row.chars} 字` : ""} {row.preview}</span> },
+            { title: "", key: "actions", width: 130, render: (_, row) => row.undoable
+              ? <Popconfirm title="撤销这一步？文档会回到这一步之前的样子" okText="撤销" cancelText="取消" onConfirm={() => void undoVersion(row)}>
+                  <Button type="link" size="small" danger>撤销这一步</Button>
+                </Popconfirm>
+              : row.undone ? <Typography.Text type="secondary">已撤销</Typography.Text> : null },
+          ]} /> : null}
       </Modal>
     </>}
   </>;
@@ -305,9 +385,12 @@ function DbSection({ base }: { base: string }) {
 }
 
 /** 一张数据表里的行：可新增、编辑单元格、删除。 */
+const ROWS_PAGE = 100;
+
 function DbTableRows({ base, table, columns }: { base: string; table: string; columns: string[] }) {
   const { message } = App.useApp();
-  const rows = useAdmin<DbRowsView>(`db-rows-${base}-${table}`, `${base}/db/rows?table=${encodeURIComponent(table)}&limit=100`, { retry: false });
+  const [offset, setOffset] = useState(0);
+  const rows = useAdmin<DbRowsView>(`db-rows-${base}-${table}-${offset}`, `${base}/db/rows?table=${encodeURIComponent(table)}&limit=${ROWS_PAGE}&offset=${offset}`, { retry: false });
   const [editing, setEditing] = useState<{ rowid: number | null; values: Record<string, string> }>();
   const [busy, setBusy] = useState(false);
   const data = rows.data;
@@ -349,7 +432,11 @@ function DbTableRows({ base, table, columns }: { base: string; table: string; co
     <Problem error={rows.error} onRetry={() => void rows.refetch()} />
     <Space style={{ marginBottom: 8 }}>
       <Button size="small" onClick={startAdd}>新增行</Button>
-      {data ? <Typography.Text type="secondary">{data.truncated ? "只显示前 100 行" : `共 ${data.rows.length} 行`}</Typography.Text> : null}
+      {data ? <Typography.Text type="secondary">
+        {data.rows.length ? `第 ${offset + 1}–${offset + data.rows.length} 行` : "没有行"}{data.truncated ? "（后面还有）" : ""}
+      </Typography.Text> : null}
+      <Button size="small" disabled={offset === 0 || rows.isFetching} onClick={() => setOffset(Math.max(0, offset - ROWS_PAGE))}>上一页</Button>
+      <Button size="small" disabled={!data?.truncated || rows.isFetching} onClick={() => setOffset(offset + ROWS_PAGE)}>下一页</Button>
     </Space>
     {data ? <Table<Record<string, unknown>> rowKey={row => String(row._rowid)} size="small" pagination={false}
       dataSource={data.rows} loading={rows.isLoading} locale={{ emptyText: <Empty description="还没有数据行" /> }}
@@ -379,6 +466,7 @@ function DbTableRows({ base, table, columns }: { base: string; table: string; co
     // 全图收起没收起记在这里：下面那一块在搜索、选实体时会整块重建，记在面板自己身上会一选实体就展开。
     const [folded, setFolded] = useState(false);
     const [adding, setAdding] = useState<{ subject: string; relation: string; object: string }>();
+    const [merging, setMerging] = useState<{ source: string; target: string }>();
     const [busy, setBusy] = useState(false);
   const search = new URLSearchParams();
   if (query.q) search.set("q", query.q);
@@ -429,6 +517,30 @@ function DbTableRows({ base, table, columns }: { base: string; table: string; co
       message.error(errorText(cause, "删除失败"));
     }
   };
+  const mergeEntity = async () => {
+    if (!merging) return;
+    const source = merging.source.trim(), target = merging.target.trim();
+    if (!source || !target) {
+      message.warning("请填写要合并的两个实体");
+      return;
+    }
+    if (source === target) {
+      message.warning("不能把实体合并到自己");
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await send<{ moved?: number }>("POST", `${base}/graph/entity/merge`, { source, target });
+      message.success(`已把 ${source} 并入 ${target}，移动 ${result.moved ?? 0} 条关系`);
+      setMerging(undefined);
+      setQuery({ q: query.q, entity: target });
+      refresh();
+    } catch (cause) {
+      message.error(errorText(cause, "合并失败"));
+    } finally {
+      setBusy(false);
+    }
+  };
   return <>
     <Problem error={view.error} onRetry={() => void view.refetch()} />
     {data && <>
@@ -442,6 +554,7 @@ function DbTableRows({ base, table, columns }: { base: string; table: string; co
         <Input.Search size="small" allowClear placeholder="按名称或标识搜实体" style={{ width: 240 }} onSearch={value => setQuery({ q: value.trim(), entity: "" })} />
         {query.entity ? <Button size="small" onClick={() => setQuery({ q: query.q, entity: "" })}>清除选中</Button> : null}
         <Button size="small" type="primary" onClick={() => setAdding({ subject: "", relation: "", object: "" })}>新增关系</Button>
+        <Button size="small" onClick={() => setMerging({ source: query.entity, target: "" })}>合并实体</Button>
         <span className="spacer" />
         <Typography.Text type="secondary">类型：</Typography.Text>
         {Object.entries(data.nodeTypes).map(([name, count]) => <span key={name} className="type-key"><i style={{ background: colors[name] }} />{name} {count}</span>)}
@@ -493,6 +606,14 @@ function DbTableRows({ base, table, columns }: { base: string; table: string; co
           <label className="field" style={{ width: "100%" }}>主体<Input value={adding.subject} placeholder="例如：张三" onChange={event => setAdding({ ...adding, subject: event.target.value })} /></label>
           <label className="field" style={{ width: "100%" }}>关系<Input value={adding.relation} placeholder="例如：负责" onChange={event => setAdding({ ...adding, relation: event.target.value })} /></label>
           <label className="field" style={{ width: "100%" }}>客体<Input value={adding.object} placeholder="例如：海星计划验收" onChange={event => setAdding({ ...adding, object: event.target.value })} /></label>
+        </Space> : null}
+      </Modal>
+      <Modal title="合并实体" open={!!merging} onCancel={() => setMerging(undefined)} onOk={() => void mergeEntity()} okText="合并"
+        cancelText="取消" confirmLoading={busy} destroyOnHidden>
+        {merging ? <Space direction="vertical" style={{ width: "100%" }}>
+          <Typography.Text type="secondary">把“并入实体”的所有关系改到“保留实体”上，旧关系归档；可在变更记录里撤销。</Typography.Text>
+          <label className="field" style={{ width: "100%" }}>并入实体（将被替换）<Input value={merging.source} placeholder="例如：老张三" onChange={event => setMerging({ ...merging, source: event.target.value })} /></label>
+          <label className="field" style={{ width: "100%" }}>保留实体（关系改到它上面）<Input value={merging.target} placeholder="例如：张三" onChange={event => setMerging({ ...merging, target: event.target.value })} /></label>
         </Space> : null}
       </Modal>
     </>}
@@ -723,6 +844,104 @@ function MaterialsSection({ base }: { base: string }) {
       </>}
     </Modal>
   </>;
+}
+
+const AUDIT_ACTION: Record<string, string> = {
+  kb_upload: "上传文档", kb_update: "更新文档", kb_delete: "删除文档",
+  db_upload: "上传数据表", db_row_insert: "新增数据行", db_row_update: "编辑数据行", db_row_delete: "删除数据行",
+  db_table_delete: "删除数据表", graph_upsert: "写入关系", graph_delete: "删除关系", graph_entity_delete: "删除实体",
+  graph_merge: "合并实体", kb_reject_pending: "驳回文档", db_reject_pending: "驳回数据表",
+};
+
+/** 变更记录：待审资料、资料变更审计（可撤销）、回收站（可恢复）。 */
+function ChangesSection({ base }: { base: string }) {
+  const { message } = App.useApp();
+  const client = useQueryClient();
+  const pending = useAdmin<PendingMaterialsView>(`view-pending-${base}`, `${base}/materials/pending`, { retry: false });
+  const audit = useAdmin<MaterialAuditView>(`view-audit-${base}`, `${base}/audit?limit=100`, { retry: false });
+  const recycle = useAdmin<RecycleView>(`view-recycle-${base}`, `${base}/recycle`, { retry: false });
+  const [rejecting, setRejecting] = useState<{ id: number; reason: string }>();
+  const [busy, setBusy] = useState(false);
+  const refresh = () => {
+    void pending.refetch(); void audit.refetch(); void recycle.refetch();
+    void client.invalidateQueries({ predicate: ({ queryKey }) => typeof queryKey[1] === "string" && queryKey[1].startsWith(`${base}/view/`) });
+  };
+  const decide = async (id: number, approve: boolean, reason = "") => {
+    try {
+      await send("POST", `${base}/materials/${approve ? "approve" : "reject"}`, approve ? { id } : { id, reason });
+      message.success(approve ? "已通过并导入" : "已驳回");
+      setRejecting(undefined);
+      refresh();
+    } catch (cause) {
+      message.error(errorText(cause, approve ? "通过失败" : "驳回失败"));
+    }
+  };
+  const undo = async (auditId: number, label: string) => {
+    setBusy(true);
+    try {
+      await send("POST", `${base}/audit/undo`, { auditId });
+      message.success(`已撤销：${label}`);
+      refresh();
+    } catch (cause) {
+      message.error(errorText(cause, "撤销失败"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const pendingItems = pending.data?.items ?? [];
+  const auditItems = audit.data?.items ?? [];
+  const recycleItems = recycle.data?.items ?? [];
+  return <div style={{ padding: "0 8px" }}>
+    <Problem error={pending.error || audit.error || recycle.error} onRetry={refresh} />
+    <Typography.Title level={5} style={{ margin: "12px 8px 8px" }}>待审资料 <Typography.Text type="secondary">库开启“资料审核”后，非管理员的上传先到这里</Typography.Text></Typography.Title>
+    <Table<PendingMaterial> rowKey="id" size="small" loading={pending.isLoading} dataSource={pendingItems} pagination={false}
+      locale={{ emptyText: <Empty description="没有待审的资料" /> }}
+      columns={[
+        { title: "类型", dataIndex: "kind", width: 80, render: (kind: string) => <Tag bordered={false}>{kind === "kb" ? "文档" : "数据表"}</Tag> },
+        { title: "文件", dataIndex: "filename", render: (name: string) => <Mono>{name}</Mono> },
+        { title: "上传人", dataIndex: "person", width: 120 },
+        { title: "时间", dataIndex: "at", width: 180, render: (value: string) => formatIso(value) },
+        { title: "操作", key: "actions", width: 140, render: (_, row) => <Space size={0}>
+          <Popconfirm title={`通过并导入 ${row.filename}？`} okText="通过" cancelText="取消" onConfirm={() => void decide(row.id, true)}>
+            <Button type="link" size="small">通过</Button>
+          </Popconfirm>
+          <Button type="link" size="small" danger onClick={() => setRejecting({ id: row.id, reason: "" })}>驳回</Button>
+        </Space> },
+      ]} />
+    <Typography.Title level={5} style={{ margin: "20px 8px 8px" }}>回收站 <Typography.Text type="secondary">最近删除的文档和整张表，恢复后重新可检索</Typography.Text></Typography.Title>
+    <Table<RecycleView["items"][number]> rowKey="id" size="small" loading={recycle.isLoading} dataSource={recycleItems} pagination={false}
+      locale={{ emptyText: <Empty description="回收站是空的" /> }}
+      columns={[
+        { title: "类型", dataIndex: "kind", width: 80, render: (kind: string) => <Tag bordered={false}>{kind === "kb" ? "文档" : "数据表"}</Tag> },
+        { title: "名称", dataIndex: "name", render: (name: string) => <Mono>{name}</Mono> },
+        { title: "内容", key: "size", width: 120, render: (_, row) => row.kind === "kb" ? `${row.chars ?? 0} 字` : `${row.rows ?? 0} 行` },
+        { title: "删除人", dataIndex: "operator", width: 100 },
+        { title: "时间", dataIndex: "at", width: 180, render: (value: string) => formatIso(value) },
+        { title: "操作", key: "actions", width: 100, render: (_, row) => <Button type="link" size="small" disabled={busy} onClick={() => void undo(row.id, row.name)}>恢复</Button> },
+      ]} />
+    <Typography.Title level={5} style={{ margin: "20px 8px 8px" }}>资料变更记录 <Typography.Text type="secondary">上传、编辑、删除和撤销都有记录，可撤销的会保存写入前快照</Typography.Text></Typography.Title>
+    <Table<MaterialAuditView["items"][number]> rowKey="id" size="small" loading={audit.isLoading} dataSource={auditItems} pagination={auditItems.length > 20 ? { pageSize: 20, hideOnSinglePage: true } : false}
+      locale={{ emptyText: <Empty description="还没有资料变更" /> }}
+      columns={[
+        { title: "#", dataIndex: "id", width: 60 },
+        { title: "时间", dataIndex: "at", width: 180, render: (value: string) => formatIso(value) },
+        { title: "操作人", dataIndex: "operator", width: 100 },
+        { title: "动作", dataIndex: "action", width: 140, render: (action: string) => <Tag bordered={false}>{AUDIT_ACTION[action] || (action.startsWith("undo_") ? "撤销" : action)}</Tag> },
+        { title: "对象", dataIndex: "target", render: (target: string) => <Mono>{target}</Mono> },
+        { title: "操作", key: "actions", width: 100, render: (_, row) => row.undoable
+          ? <Popconfirm title={`撤销：${AUDIT_ACTION[row.action] || row.action} ${row.target}？`} okText="撤销" cancelText="取消" okButtonProps={{ danger: true }}
+              onConfirm={() => void undo(row.id, `${AUDIT_ACTION[row.action] || row.action} ${row.target}`)}>
+              <Button type="link" size="small" danger disabled={busy}>撤销</Button>
+            </Popconfirm>
+          : row.undone ? <Typography.Text type="secondary">已撤销</Typography.Text> : <Typography.Text type="secondary">—</Typography.Text> },
+      ]} />
+    <Modal title="驳回待审资料" open={!!rejecting} onCancel={() => setRejecting(undefined)} onOk={() => rejecting && void decide(rejecting.id, false, rejecting.reason)}
+      okText="驳回" okButtonProps={{ danger: true }} cancelText="取消" destroyOnHidden>
+      {rejecting ? <label className="field" style={{ width: "100%" }}>原因（可选）
+        <Input value={rejecting.reason} placeholder="例如：来源不明" onChange={event => setRejecting({ ...rejecting, reason: event.target.value })} />
+      </label> : null}
+    </Modal>
+  </div>;
 }
 
 const TRACE_STATUS: Record<string, { label: string; color: string }> = {
